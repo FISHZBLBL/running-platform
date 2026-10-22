@@ -24,6 +24,7 @@ export type SplitOcrResult = {
   incompleteIndexes: number[];
   missingIndexes: number[];
   ambiguousFields: SplitOcrAmbiguity[];
+  powerOptional?: boolean;
   tailIndex?: number;
   tailDuration?: string;
 };
@@ -253,7 +254,10 @@ function upsertSplit(map: Map<number, SplitDraft>, index: number, patch: Partial
   map.set(index, next);
 }
 
-function powerAfterHeartRate(chunk: string): string | null {
+function powerAfterHeartRate(chunk: string, hasPowerColumn = true): string | null {
+  const explicitPower = chunk.match(/\b(\d{2,3})\s*(?:瓦|[Ww]\b)/);
+  if (explicitPower) return metricInRange(explicitPower[1], 50, 600);
+  if (!hasPowerColumn) return null;
   const heartRate = chunk.match(/\d{2,3}\s*次\s*\/?\s*分/);
   if (!heartRate || heartRate.index === undefined) return null;
   const afterHeartRate = chunk.slice(heartRate.index + heartRate[0].length);
@@ -283,13 +287,23 @@ type SplitRowExtraction = {
 
 // Apple Watch 的横向翻页箭头可能压在第 4、5 行左侧。OCR 常把它输出为 >、›、〉等前缀，
 // 因此这里只容忍明确的箭头字符，不放宽为任意噪声，避免把状态栏数字误当成段号。
-const splitRowPattern = /(?:^|\n)\s*(?:[>›❯»〉❭❱|｜]\s*){0,3}(\d{1,2})(?=\s+(?:\d{1,2}:\d{2}|\d{2,3}\s*次))/g;
+const splitRowPattern = /(?:^|\n)\s*(?:[>›❯»〉❭❱|｜]\s*){0,3}(\d{1,2})(?=\s+"?\s*(?:\d{1,2}:\d{2}|\d{1,2}\s*['′’‘＇´]\s*\d{2}|\d{2,3}\s*次))/g;
 
 function splitRowStarts(normalized: string): Array<{ index: number; start: number }> {
   return [...normalized.matchAll(new RegExp(splitRowPattern.source, splitRowPattern.flags))].map((match) => ({
     index: Number(match[1]),
     start: match.index ?? 0
   }));
+}
+
+function splitColumnHeaders(normalized: string): Array<{ start: number; text: string }> {
+  const sectionStarts = [0, ...[...normalized.matchAll(/\n单段/g)].map((match) => (match.index ?? 0) + 1)];
+  return sectionStarts.map((start, index) => {
+    const section = normalized.slice(start, sectionStarts[index + 1] ?? normalized.length);
+    const firstRow = splitRowStarts(section)[0];
+    const header = section.slice(0, firstRow?.start ?? section.length);
+    return { start, text: header.split("\n").filter((line) => /配速|时间|心率|功率|步频/.test(line)).join(" ") };
+  });
 }
 
 function addSplitCandidate(
@@ -411,6 +425,7 @@ function extractSplitRows(text: string): SplitRowExtraction {
   const rows = splitRowStarts(normalized);
   const candidates: SplitCandidateMap = new Map();
   let candidateOrder = 0;
+  const headers = splitColumnHeaders(normalized);
 
   rows.forEach((row, rowPosition) => {
     const next = rows[rowPosition + 1]?.start ?? normalized.length;
@@ -418,7 +433,9 @@ function extractSplitRows(text: string): SplitRowExtraction {
     const timeMatch = chunk.match(/\b(\d{1,2}:\d{2})\b/);
     const paceValue = extractPaceValue(chunk, chunk);
     const heartRate = metricInRange(chunk.match(/\d{2,3}\s*次\s*\/?\s*分/)?.[0] ?? "", 60, 220);
-    const power = powerAfterHeartRate(chunk);
+    const header = headers.filter((item) => item.start <= row.start).at(-1)?.text ?? "";
+    const hasPowerColumn = !header.includes("步频") || header.includes("功率");
+    const power = powerAfterHeartRate(chunk, hasPowerColumn);
     const cadence = cadenceFromSplitChunk(chunk);
     addSplitCandidate(candidates, row.index, "pace", paceValue ?? timeMatch?.[1], candidateOrder++);
     addSplitCandidate(candidates, row.index, "heartRateBpm", heartRate, candidateOrder++);
@@ -548,8 +565,13 @@ export function extractSplitsFromText(text: string, totalDistanceKm: number): Sp
   const missingIndexes = retainedEntries
     .filter(([index, split]) => !splitMap.has(index) || (!split.pace && !split.heartRateBpm && !split.powerW && !split.cadenceSpm))
     .map(([index]) => index);
+  const headers = splitColumnHeaders(normalizeSplitText(text));
+  const hasIndoorHeader = headers.some(({ text: header }) =>
+    /心率|配速|时间/.test(header) && header.includes("步频") && !header.includes("功率")
+  );
+  const powerOptional = hasIndoorHeader && !headers.some(({ text: header }) => header.includes("功率")) && retainedEntries.every(([, split]) => !split.powerW);
   const incompleteIndexes = retainedEntries
-    .filter(([, split]) => !split.pace || !split.heartRateBpm || !split.powerW || !split.cadenceSpm)
+    .filter(([, split]) => !split.pace || !split.heartRateBpm || (!powerOptional && !split.powerW) || !split.cadenceSpm)
     .map(([index]) => index);
   const ambiguousFields = rowExtraction.ambiguousFields.filter(({ index }) => fullSplitCount === 0 || index <= fullSplitCount);
 
@@ -561,6 +583,7 @@ export function extractSplitsFromText(text: string, totalDistanceKm: number): Sp
     incompleteIndexes,
     missingIndexes,
     ambiguousFields,
+    powerOptional,
     tailIndex: tail?.index,
     tailDuration: tail?.split.duration
   };
@@ -600,7 +623,7 @@ function localDateTimeFromText(text: string, referenceDate: Date): string | null
 }
 
 export function extractRunDraftFromText(text: string, referenceDate = new Date()): RunOcrPatch {
-  const normalized = text.replace(/\s+/g, " ");
+  const normalized = text.replace(/\s+/g, " ").replace(/平均\s+(功率|步频|配速|心率)/g, "平均$1");
   const hasOverviewMarkers = /体能训练时间|训练时间|总用时|动态[干千]卡|总[干千]卡数/.test(normalized);
   const labeledDistance =
     normalized.match(/(?:距离|距高).{0,50}?(\d+\.\d+)\b/) ??
@@ -616,6 +639,14 @@ export function extractRunDraftFromText(text: string, referenceDate = new Date()
   const heartRateSection = sectionAfterLabel(normalized, /(?:平均心率|心率)/, ["平均步频", "平均功率", "平均配速", "环境"]);
   const cadenceSection = sectionAfterLabel(normalized, /(?:平均步频|步频)/, ["平均配速", "平均心率", "平均功率", "环境"]);
   const powerSection = sectionAfterLabel(normalized, /(?:平均功率|功率)/, ["平均配速", "平均步频", "平均心率", "环境"]);
+  // 两列表格的 OCR 阅读顺序可能是“标签 标签 值 值”，先按单位在总览区域内找值。
+  // 截止单段标题，避免从下面的公里分段误取某一段功率或步频作为平均值。
+  const overviewMetrics = hasOverviewMarkers ? normalized.split("单段")[0] : normalized;
+  const powerUnitSection = sectionAfterLabel(overviewMetrics, /(?:平均功率|功率)/, ["耗能", "环境", "摘要"]);
+  const labeledPower = metricInRange(powerUnitSection.match(/\d{2,3}\s*(?:瓦|[Ww]\b)/)?.[0] ?? "", 50, 600);
+  const pairedPowerCadence = overviewMetrics.match(/平均功率\s+平均步频\s+(\d{2,3})[^\d]{0,20}(\d{2,3})(?=\D|$)/);
+  const pairedPower = pairedPowerCadence ? metricInRange(pairedPowerCadence[1], 50, 600) : null;
+  const pairedCadence = pairedPowerCadence ? metricInRange(pairedPowerCadence[2], 120, 230) : null;
   const paceValue = extractPaceValue(normalized, paceSection);
   const result: RunOcrPatch = {};
   const dateTime = localDateTimeFromText(normalized, referenceDate);
@@ -625,14 +656,28 @@ export function extractRunDraftFromText(text: string, referenceDate = new Date()
   if (elevationMatch) result.elevationGainM = elevationMatch[1];
   if (paceValue) result.avgPace = paceValue;
   const heartRate = metricInRange(heartRateSection, 60, 220);
-  const cadence = extractCadenceValue(normalized, cadenceSection);
-  const power = metricInRange(powerSection, 50, 600);
+  const cadence = pairedCadence ?? extractCadenceValue(overviewMetrics, cadenceSection);
+  const power = pairedPower ?? labeledPower ?? metricInRange(powerSection, 50, 600);
   const effortScore = extractEffortScore(normalized);
   if (heartRate) result.avgHeartRateBpm = heartRate;
   if (cadence) result.avgCadenceSpm = cadence;
   if (power) result.avgPowerW = power;
   if (effortScore) result.effortScore = effortScore;
   return result;
+}
+
+export function buildOverviewMetricSupplement(originalText: string, recoveredText: string): string {
+  const original = extractRunDraftFromText(originalText);
+  const recovered = extractRunDraftFromText(recoveredText);
+  const metrics: Array<["avgPowerW" | "avgCadenceSpm" | "avgHeartRateBpm" | "avgPace", string, string]> = [
+    ["avgPowerW", "平均功率", "瓦"],
+    ["avgCadenceSpm", "平均步频", "步/分"],
+    ["avgHeartRateBpm", "平均心率", "次/分"],
+    ["avgPace", "平均配速", "/公里"]
+  ];
+  return metrics.flatMap(([key, label, unit]) =>
+    !original[key] && recovered[key] ? [`${label}\n${recovered[key]}${unit}`] : []
+  ).join("\n");
 }
 
 function clockToSeconds(value: string): number | null {

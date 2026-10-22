@@ -1,9 +1,58 @@
 import { describe, expect, it } from "vitest";
-import { extractRunDraftFromText, extractSplitsFromText, getRunOcrWarnings } from "../src/ocr";
+import { buildOverviewMetricSupplement, extractRunDraftFromText, extractSplitsFromText, getRunOcrWarnings } from "../src/ocr";
 
 const referenceDate = new Date(2026, 6, 15, 16, 30);
 
 describe("Apple Watch overview OCR parsing", () => {
+  // Synthetic examples retain the OCR error shapes without the source workout data.
+  it("only supplements missing overview metrics so a crop cannot overwrite a correct full-image value", () => {
+    const original = `体能训练时间 0:23:42 距离 4.03公里 平均心率 163次/分 平均步频 174步/分 平均配速 5'53"/公里`;
+    const crop = `平均功率 平均步频 218 Fi. 180步/分 平均心率 159次/分 平均配速 5'48"/公里`;
+    const supplement = buildOverviewMetricSupplement(original, crop);
+    expect(supplement).toBe("平均功率\n218瓦");
+    expect(extractRunDraftFromText(`${supplement}\n${original}`)).toMatchObject({
+      avgPowerW: "218", avgCadenceSpm: "174", avgHeartRateBpm: "163", avgPace: "5:53"
+    });
+  });
+
+  it("recovers a missing overview pace from the enhanced metric row", () => {
+    const original = `体能训练时间 0:23:42 距离 4.03公里 平均配速 平均心率 5'53"/NB 1638次/分`;
+    const crop = `平均配速 平均心率 5'53'/公里 163从9分`;
+    const supplement = buildOverviewMetricSupplement(original, crop);
+    expect(extractRunDraftFromText(`${supplement}\n${original}`)).toMatchObject({ avgPace: "5:53", avgHeartRateBpm: "163" });
+  });
+  it("extracts power and cadence when a synthetic overview puts both labels before both values", () => {
+    const text = `2月29日 周四 户外跑步 18:42-19:06 示例市
+      体能训练详细信息 体能训练时间 距离 0:23:42 4.03公里
+      动态千卡 总千卡数 230千卡 290千卡
+      平均功率 平均步频 218瓦 174步/分
+      平均配速 平均心率 5'53"/公里 163次/分
+      耗能 7 很吃力 单段`;
+    expect(extractRunDraftFromText(text, new Date(2024, 2, 3))).toMatchObject({
+      dateTime: "2024-02-29T18:42", distanceKm: "4.03", duration: "0:23:42",
+      avgPowerW: "218", avgCadenceSpm: "174", avgPace: "5:53", avgHeartRateBpm: "163", effortScore: "7"
+    });
+  });
+
+  it("combines synthetic overview OCR with color-row recovery even when metric units are garbled", () => {
+    const text = `体能训练时间 距离
+      0:23:42 4.03公里
+      平均功率 平均步频
+      218 Fi. 174步/分
+      平均配速 平均心率
+      5'53'/公里 163从9分
+      2月29日 周四 户外跑步 18:42-19:06 示例市
+      体能训练时间 距离 0:23:42 4.03公里
+      动态干卡 总和干卡数 230 FF 290 FF
+      218 174% 23
+      平均配速 平均心率 5'53"/ NB 1638次/分
+      耗能 + 7 很吃力`;
+    expect(extractRunDraftFromText(text, new Date(2024, 2, 3))).toEqual({
+      dateTime: "2024-02-29T18:42", distanceKm: "4.03", duration: "0:23:42",
+      avgPowerW: "218", avgCadenceSpm: "174", avgPace: "5:53", avgHeartRateBpm: "163", effortScore: "7"
+    });
+  });
+
   it("extracts the July 15 overview including inferred date and compact pace", () => {
     const text = `
       7月15日 周三
@@ -118,6 +167,82 @@ describe("Apple Watch overview OCR parsing", () => {
 });
 
 describe("Apple Watch split screenshot merging", () => {
+  // These synthetic rows preserve missing columns, quotes and cropped units.
+  it("retains explicitly labeled watts even when OCR drops the power column heading", () => {
+    const result = extractSplitsFromText(`单段\n心率 步频\n1 147次/分 224瓦 178步/分`, 1);
+    expect(result.splits[0].powerW).toBe("224");
+    expect(result.powerOptional).toBe(false);
+  });
+
+  it("retains outdoor power when OCR breaks the column headings into separate lines", () => {
+    const result = extractSplitsFromText(`单段\n心率\n功率\n步频\n1 147次/分 224瓦 178步/分`, 1);
+    expect(result.splits[0].powerW).toBe("224");
+    expect(result.powerOptional).toBe(false);
+  });
+
+  it("treats power as optional when the indoor column headings span separate lines", () => {
+    const result = extractSplitsFromText(`单段\n配速\n心率\n步频\n1 6'31"/公里 151次/分 172步/分`, 1);
+    expect(result.splits[0]).toMatchObject({ pace: "6:31", heartRateBpm: "151", powerW: "", cadenceSpm: "172" });
+    expect(result.powerOptional).toBe(true);
+    expect(result.incompleteIndexes).toEqual([]);
+  });
+
+  it("keeps a unitless cadence out of power when the indoor header has no power column", () => {
+    const result = extractSplitsFromText(`单段 1.00公里
+      配速 心率 步频
+      1 6'31"/公里 151次/分 172`, 1);
+    expect(result.splits[0].powerW).toBe("");
+    expect(result.splits[0].cadenceSpm).toBe("");
+    expect(result.incompleteIndexes).toEqual([1]);
+  });
+
+  it("parses synthetic indoor OCR including a stray quote before row three and a cropped cadence column", () => {
+    const text = `单段 X
+      1.00 NE
+      B® 心率 步频
+      1 6'31"/ 公里 151次/分 172步/分
+      2 6'24'"/公里 157次/分 “ 173步/分
+      3 ”6'28'"/公里 162次/分 “171步/分
+      4 6'46"/公里 160次/分 170步/分
+      单段 X
+      1.00 公里
+      时间 配速 NEE 步频
+      1 06:31 6'31"/ 公里 151次/分 17¢
+      2 06:24 6'24"/ NEB 157次/分 17¢
+      3 06:28 6'28'"/公里 162次/分 17.
+      4 00:19 ”6'46'/公里 160次/分 17:`;
+    const result = extractSplitsFromText(text, 3.04);
+    expect(result.splits.slice(0, 3).map(({ pace, heartRateBpm, powerW, cadenceSpm }) =>
+      [pace, heartRateBpm, powerW, cadenceSpm]
+    )).toEqual([["6:31", "151", "", "172"], ["6:24", "157", "", "173"], ["6:28", "162", "", "171"]]);
+    expect(result.powerOptional).toBe(true);
+    expect(result.incompleteIndexes).toEqual([]);
+    expect(result.tailDuration).toBe("00:19");
+  });
+
+  it("recognizes indoor pace-heart-cadence rows without inventing power, and merges a time-only tail", () => {
+    const text = `单段 1.00公里
+      配速 心率 步频
+      1 6'31"/公里 151次/分 172步/分
+      2 6'24"/公里 157次/分 173步/分
+      3 6'28"/公里 162次/分 171步/分
+      4 6'46"/公里 160次/分 170步/分
+      单段 1.00公里
+      时间 配速 心率 步频
+      1 06:31 6'31"/公里 151次/分
+      2 06:24 6'24"/公里 157次/分
+      3 06:28 6'28"/公里 162次/分
+      4 00:19 6'46"/公里 160次/分`;
+    const result = extractSplitsFromText(text, 3.04);
+    expect(result.splits.slice(0, 3)).toEqual([
+      { distanceKm: "1", pace: "6:31", heartRateBpm: "151", powerW: "", cadenceSpm: "172" },
+      { distanceKm: "1", pace: "6:24", heartRateBpm: "157", powerW: "", cadenceSpm: "173" },
+      { distanceKm: "1", pace: "6:28", heartRateBpm: "162", powerW: "", cadenceSpm: "171" }
+    ]);
+    expect(result.incompleteIndexes).toEqual([]);
+    expect(result.tailDuration).toBe("00:19");
+  });
+
   it("prefers the continuous heart-rate sequence when 182 and 184 are OCRed as 132 and 134", () => {
     const text = `
       单段 1.00公里

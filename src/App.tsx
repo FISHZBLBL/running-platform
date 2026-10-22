@@ -3,6 +3,7 @@ import { Component, Fragment, type FormEvent, type ReactNode, useEffect, useId, 
 import { api } from "./api";
 import { classifyGestureDirection, nearestPixelIndex, type GestureDirection } from "./chartInteraction";
 import {
+  buildOverviewMetricSupplement,
   extractRunDraftFromText as extractRunDraftFromOcrText,
   extractSplitsFromText as extractSplitsFromOcrText,
   getRunOcrWarnings,
@@ -186,7 +187,7 @@ function draftFromRun(run: RunningRecord): RunDraft {
     distanceKm: String(run.distanceKm),
     duration: formatDuration(run.durationSec),
     avgPace: formatPace(run.avgPaceSecPerKm),
-    avgPowerW: String(run.avgPowerW),
+    avgPowerW: run.avgPowerW > 0 ? String(run.avgPowerW) : "",
     avgCadenceSpm: String(run.avgCadenceSpm),
     avgHeartRateBpm: String(run.avgHeartRateBpm),
     effortScore: run.effortScore === null || run.effortScore === undefined ? "" : String(run.effortScore),
@@ -210,7 +211,7 @@ function draftFromRun(run: RunningRecord): RunDraft {
           distanceKm: String(split.distanceKm),
           pace: formatPace(split.paceSecPerKm),
           heartRateBpm: String(split.heartRateBpm),
-          powerW: String(split.powerW),
+          powerW: split.powerW > 0 ? String(split.powerW) : "",
           cadenceSpm: String(split.cadenceSpm)
         }),
     screenshotKeys: run.screenshotKeys
@@ -812,6 +813,71 @@ async function createSplitOcrCanvas(file: File): Promise<HTMLCanvasElement> {
   return canvas;
 }
 
+async function createOverviewMetricCanvases(file: File, text: string): Promise<HTMLCanvasElement[]> {
+  const patch = extractRunDraftFromOcrText(text);
+  const needsPower = !patch.avgPowerW;
+  const needsCadence = !patch.avgCadenceSpm;
+  const needsHeartRate = !patch.avgHeartRateBpm;
+  const needsPace = !patch.avgPace;
+  if (!needsPower && !needsCadence && !needsHeartRate && !needsPace) return [];
+  if (!/体能训练时间|训练时间|动态[干千]卡|总[干千]卡/.test(text)) return [];
+
+  const bitmap = await createImageBitmap(file);
+  const source = document.createElement("canvas");
+  source.width = bitmap.width;
+  source.height = bitmap.height;
+  const sourceContext = source.getContext("2d", { willReadFrequently: true });
+  if (!sourceContext) {
+    bitmap.close();
+    return [];
+  }
+  sourceContext.drawImage(bitmap, 0, 0);
+  const { data } = sourceContext.getImageData(0, 0, source.width, source.height);
+  const activeRows: number[] = [];
+  for (let y = Math.floor(source.height * 0.3); y < source.height * 0.8; y += 1) {
+    let coloredPixels = 0;
+    for (let x = Math.floor(source.width * 0.05); x < source.width * 0.95; x += 1) {
+      const offset = (y * source.width + x) * 4;
+      const [r, g, b] = [data[offset], data[offset + 1], data[offset + 2]];
+      const powerColor = needsPower && g > 130 && r > 55 && g > r * 1.15 && g > b * 1.5;
+      const cadenceColor = (needsCadence || needsPace) && g > 110 && b > 90 && r < 120 && g > r * 1.4 && b > r * 1.4;
+      const heartRateColor = needsHeartRate && r > 150 && g > 35 && g < 125 && b < 100;
+      if (powerColor || cadenceColor || heartRateColor) coloredPixels += 1;
+    }
+    if (coloredPixels > source.width * 0.01) activeRows.push(y);
+  }
+
+  const bands: Array<{ top: number; bottom: number }> = [];
+  for (const y of activeRows) {
+    const previous = bands.at(-1);
+    if (previous && y - previous.bottom < source.height * 0.005) previous.bottom = y;
+    else bands.push({ top: y, bottom: y });
+  }
+  const canvases = bands.filter(({ top, bottom }) => bottom - top >= source.height * 0.008).map(({ top, bottom }) => {
+    const glyphHeight = bottom - top + 1;
+    const cropTop = Math.max(0, Math.round(top - glyphHeight * 1.2));
+    const cropHeight = Math.min(source.height - cropTop, Math.round(glyphHeight * 2.5));
+    const cropLeft = Math.floor(source.width * 0.04);
+    const cropWidth = Math.floor(source.width * 0.92);
+    const canvas = document.createElement("canvas");
+    canvas.width = cropWidth * 2;
+    canvas.height = cropHeight * 2;
+    const context = canvas.getContext("2d", { willReadFrequently: true })!;
+    context.imageSmoothingEnabled = false;
+    context.drawImage(bitmap, cropLeft, cropTop, cropWidth, cropHeight, 0, 0, canvas.width, canvas.height);
+    const image = context.getImageData(0, 0, canvas.width, canvas.height);
+    for (let offset = 0; offset < image.data.length; offset += 4) {
+      const value = Math.max(image.data[offset], image.data[offset + 1], image.data[offset + 2]) >= 120 ? 0 : 255;
+      image.data[offset] = image.data[offset + 1] = image.data[offset + 2] = value;
+      image.data[offset + 3] = 255;
+    }
+    context.putImageData(image, 0, 0);
+    return canvas;
+  });
+  bitmap.close();
+  return canvases;
+}
+
 async function detectTextFromImages(files: File[], includeEffortRegion = false, includeSplitEnhancement = false): Promise<string> {
   const texts: string[] = [];
   const priorityTexts: string[] = [];
@@ -823,6 +889,15 @@ async function detectTextFromImages(files: File[], includeEffortRegion = false, 
       const results = await detector.detect(bitmap);
       const fullText = results.map((result) => result.rawValue ?? "").filter(Boolean).join("\n");
       if (fullText) texts.push(fullText);
+      if (includeEffortRegion) {
+        const canvases = await createOverviewMetricCanvases(file, fullText);
+        for (const canvas of canvases) {
+          const metricResults = await detector.detect(canvas);
+          const metricText = metricResults.map((result) => result.rawValue ?? "").filter(Boolean).join("\n");
+          const supplement = buildOverviewMetricSupplement(fullText, metricText);
+          if (supplement) priorityTexts.push(supplement);
+        }
+      }
       if (includeSplitEnhancement) {
         const enhancedCanvas = await createSplitOcrCanvas(file);
         const enhancedResults = await detector.detect(enhancedCanvas);
@@ -860,6 +935,14 @@ async function detectTextFromImages(files: File[], includeEffortRegion = false, 
       const result = await worker.recognize(file);
       if (result.data.text.trim()) {
         texts.push(result.data.text.trim());
+      }
+      if (includeEffortRegion) {
+        const canvases = await createOverviewMetricCanvases(file, result.data.text);
+        for (const canvas of canvases) {
+          const metricResult = await worker.recognize(canvas);
+          const supplement = buildOverviewMetricSupplement(result.data.text, metricResult.data.text);
+          if (supplement) priorityTexts.push(supplement);
+        }
       }
       if (includeSplitEnhancement) {
         const enhancedCanvas = await createSplitOcrCanvas(file);
@@ -3885,6 +3968,7 @@ function RunForm({
         result.missingIndexes.length > 0 ? `未找到第 ${result.missingIndexes.join("、")} 段，已保留空行等待补录。` : "";
       const incompleteText =
         result.incompleteIndexes.length > 0 ? `第 ${result.incompleteIndexes.join("、")} 段有字段未可靠识别，请重点校对。` : "各保留分段字段完整。";
+      const optionalPowerText = result.powerOptional ? "截图未包含功率列，功率已留空，可直接保存。" : "";
       const fieldLabels: Record<SplitMetricField, string> = {
         pace: "配速",
         heartRateBpm: "心率",
@@ -3896,7 +3980,7 @@ function RunForm({
         : "";
       const completeSplitCount = result.splits.filter((split) => split.kind !== "tail").length;
       const tailText = result.tailDuration ? `已追加尾段 ${result.tailDuration}，仅保留时间。` : "未发现可确认的短尾段。";
-      setMessage(`已识别 ${result.detectedCount} 段，保留 ${completeSplitCount} 段完整公里。${tailText}${droppedText}${missingText}${incompleteText}${ambiguityText}`);
+      setMessage(`已识别 ${result.detectedCount} 段，保留 ${completeSplitCount} 段完整公里。${tailText}${droppedText}${missingText}${incompleteText}${optionalPowerText}${ambiguityText}`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "单段截图识别失败，请手动校对录入。");
     }
@@ -4128,7 +4212,7 @@ function RunForm({
                   placeholder="配速"
                 />
                 <input className={splitNeedsReview(index, "heartRateBpm") ? "ocr-review-field" : undefined} value={split.heartRateBpm} onChange={(event) => setSplit(index, "heartRateBpm", event.target.value)} inputMode="numeric" placeholder="心率" />
-                <input className={splitNeedsReview(index, "powerW") ? "ocr-review-field" : undefined} value={split.powerW} onChange={(event) => setSplit(index, "powerW", event.target.value)} inputMode="numeric" placeholder="功率" />
+                <input className={splitNeedsReview(index, "powerW") ? "ocr-review-field" : undefined} value={split.powerW} onChange={(event) => setSplit(index, "powerW", event.target.value)} inputMode="numeric" placeholder="功率（可选）" />
                 <input className={splitNeedsReview(index, "cadenceSpm") ? "ocr-review-field" : undefined} value={split.cadenceSpm} onChange={(event) => setSplit(index, "cadenceSpm", event.target.value)} inputMode="numeric" placeholder="步频" />
                 <button type="button" className="ghost-button small-button danger-button split-delete-button" onClick={() => removeSplit(index)}>
                   删除
