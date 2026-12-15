@@ -1,5 +1,5 @@
-import * as echarts from "echarts";
-import { Component, Fragment, type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import type * as echarts from "echarts";
+import { Component, Fragment, createContext, useContext, type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { classifyGestureDirection, nearestPixelIndex, type GestureDirection } from "./chartInteraction";
 import {
@@ -13,7 +13,7 @@ import {
 } from "./ocr";
 import { buildHeartRateBaseline, type HeartRateBaseline } from "@shared/physiology";
 import { buildPrediction, buildPredictionBacktest } from "@shared/predictions";
-import { runLocalDate, runLocalMonth } from "@shared/runDates";
+import { buildWeekSummary, calendarDateFromDateTime, findLikelyDuplicate, resolveRunTime, runInputMinute, runLocalDate, runLocalMonth } from "@shared/runDates";
 import { normalizeTailDurationInput } from "@shared/timeInputs";
 import { TRAINING_PLAN_SYSTEM_GUIDANCE } from "@shared/aiPrompts";
 import type {
@@ -64,7 +64,7 @@ type RunDraft = {
   avgCadenceSpm: string;
   avgHeartRateBpm: string;
   effortScore: string;
-  performanceType: "" | "race";
+  performanceType: "" | "race" | "time-trial";
   elevationGainM: string;
   temperatureC: string;
   humidityPct: string;
@@ -178,11 +178,9 @@ function newRunDraft(): RunDraft {
 }
 
 function draftFromRun(run: RunningRecord): RunDraft {
-  const date = new Date(run.dateTime);
-  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
   return {
     id: run.id,
-    dateTime: date.toISOString().slice(0, 16),
+    dateTime: runInputMinute(run.dateTime),
     shoeId: run.shoeId ?? "",
     distanceKm: String(run.distanceKm),
     duration: formatDuration(run.durationSec),
@@ -191,7 +189,7 @@ function draftFromRun(run: RunningRecord): RunDraft {
     avgCadenceSpm: String(run.avgCadenceSpm),
     avgHeartRateBpm: String(run.avgHeartRateBpm),
     effortScore: run.effortScore === null || run.effortScore === undefined ? "" : String(run.effortScore),
-    performanceType: run.performanceType === "race" ? "race" : "",
+    performanceType: run.performanceType ?? "",
     elevationGainM: run.elevationGainM === null || run.elevationGainM === undefined ? "" : String(run.elevationGainM),
     temperatureC: run.weather.temperatureC === null ? "" : String(run.weather.temperatureC),
     humidityPct: run.weather.humidityPct === null ? "" : String(run.weather.humidityPct),
@@ -267,8 +265,9 @@ function normalizeClockInput(value: string): string {
 
 function formatPace(seconds: number): string {
   if (!Number.isFinite(seconds)) return "-";
-  const minutes = Math.floor(seconds / 60);
-  const rest = Math.round(seconds % 60)
+  const rounded = Math.round(seconds);
+  const minutes = Math.floor(rounded / 60);
+  const rest = (rounded % 60)
     .toString()
     .padStart(2, "0");
   return `${minutes}:${rest}`;
@@ -1224,287 +1223,6 @@ function chartTooltip(extra: echarts.EChartsOption["tooltip"] = {}): echarts.ECh
   };
 }
 
-function ResearchChart({ runs, weights }: { runs: RunningRecord[]; weights: WeightRecord[] }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [volumeMode, setVolumeMode] = useState<VolumeChartMode>("weekly");
-  const chartMinWidth = Math.max(760, runs.length * 44, weights.length * 34);
-
-  useEffect(() => {
-    if (!ref.current) return;
-    const chart = echarts.init(ref.current);
-    const sorted = [...runs].sort((a, b) => new Date(a.dateTime).getTime() - new Date(b.dateTime).getTime());
-    const dates = sorted.map(runLocalDate);
-    const paces = sorted.map((run) => run.avgPaceSecPerKm);
-    const paceAverage = movingAverage(paces);
-    const distances = sorted.map((run) => run.distanceKm);
-    const heartRates = sorted.map((run) => run.avgHeartRateBpm);
-    const monthly = monthlyMileage(sorted);
-    const weekly = weeklyMileage(sorted);
-    const sortedWeights = [...weights].sort((a, b) => a.date.localeCompare(b.date));
-    const weightDates = sortedWeights.map((weight) => weight.date);
-    const weightValues = sortedWeights.map((weight) => weight.weightKg);
-    const volumeData = volumeMode === "weekly" ? weekly : monthly;
-    const volumeLabels = volumeData.map((item) => ("week" in item ? item.week : item.month));
-    const volumeLabel = volumeMode === "weekly" ? "周跑量" : "月跑量";
-    const volumeLongestLabel = volumeMode === "weekly" ? "周内最长单次" : "月内最长单次";
-    const paceRange = paceAxis(paces);
-    const weightRange = valueAxis(weightValues, { min: 65, max: 105 }, 2, 12);
-    const distanceRange = valueAxis(distances, { min: 0, max: 15 }, 2, 6);
-    const heartRateRange = valueAxis(heartRates, { min: 120, max: 180 }, 5, 20);
-    const volumeDistanceRange = valueAxis(
-      [...volumeData.map((item) => item.distanceKm), ...volumeData.map((item) => item.longestDistanceKm)],
-      volumeMode === "weekly" ? { min: 0, max: 40 } : { min: 0, max: 80 },
-      volumeMode === "weekly" ? 5 : 10,
-      volumeMode === "weekly" ? 20 : 30
-    );
-    const weightPaceScatter = sorted
-      .map((run) => {
-        const weight = nearestWeight(run, weights);
-        return weight ? [weight.weightKg, run.avgPaceSecPerKm, run.distanceKm] : null;
-      })
-      .filter(Boolean);
-    const weightHeartRateScatter = sorted
-      .map((run) => {
-        const weight = nearestWeight(run, weights);
-        return weight ? [weight.weightKg, run.avgHeartRateBpm, run.distanceKm] : null;
-      })
-      .filter(Boolean);
-    const paceHeartScatter = sorted
-      .map((run) => {
-        if (!Number.isFinite(run.avgPaceSecPerKm) || !Number.isFinite(run.avgHeartRateBpm)) return null;
-        return [run.avgPaceSecPerKm, run.avgHeartRateBpm, run.distanceKm, runLocalDate(run)];
-      })
-      .filter((item): item is [number, number, number, string] => Boolean(item));
-    const paceHeartLine = simpleRegressionLine(
-      paceHeartScatter.map(([pace, heartRate]) => [pace, heartRate]),
-      0,
-      1
-    );
-
-    chart.setOption({
-      color: ["#1864ab", "#2b8a3e", "#c92a2a", "#f08c00", "#0f766e", "#7048e8", "#7c2d12"],
-      tooltip: chartTooltip(),
-      legend: [
-        { top: 8, left: 16, data: ["实际配速", "3次移动平均", "单次距离", "平均心率"] },
-        { top: 342, left: 16, data: ["体重-配速", "体重-心率"] },
-        { top: 572, left: 16, data: ["配速-心率", "心率拟合"] },
-        { top: 814, left: 16, data: [volumeLabel, volumeLongestLabel] },
-        { top: 1084, left: 16, data: ["体重"] }
-      ],
-      grid: [
-        { top: 72, left: 64, right: 126, height: 250, containLabel: true },
-        { top: 398, left: 64, right: 80, height: 135, containLabel: true },
-        { top: 628, left: 64, right: 64, height: 135, containLabel: true },
-        { top: 872, left: 64, right: 64, height: 166, containLabel: true },
-        { top: 1142, left: 64, right: 64, height: 150, containLabel: true }
-      ],
-      xAxis: [
-        { type: "category", data: dates, boundaryGap: false, gridIndex: 0, nameGap: 24 },
-        {
-          type: "value",
-          name: "体重 kg",
-          nameLocation: "middle",
-          nameGap: 32,
-          gridIndex: 1,
-          min: weightRange.min,
-          max: weightRange.max,
-          splitLine: { lineStyle: { type: "dashed" } }
-        },
-        {
-          type: "value",
-          name: "配速 /km",
-          nameLocation: "middle",
-          nameGap: 32,
-          gridIndex: 2,
-          min: paceRange.min,
-          max: paceRange.max,
-          axisLabel: { formatter: (value: number) => formatPace(value) },
-          splitLine: { lineStyle: { type: "dashed" } }
-        },
-        { type: "category", data: volumeLabels, gridIndex: 3, nameGap: 24 },
-        { type: "category", data: weightDates, boundaryGap: false, gridIndex: 4, nameGap: 24 }
-      ],
-      yAxis: [
-        {
-          type: "value",
-          name: "配速 /km",
-          nameLocation: "middle",
-          nameGap: 46,
-          inverse: true,
-          gridIndex: 0,
-          min: paceRange.min,
-          max: paceRange.max,
-          axisLabel: { formatter: (value: number) => formatPace(value) }
-        },
-        {
-          type: "value",
-          name: "距离 km",
-          nameLocation: "middle",
-          nameGap: 46,
-          gridIndex: 0,
-          position: "right",
-          min: distanceRange.min,
-          max: distanceRange.max
-        },
-        {
-          type: "value",
-          name: "心率 bpm",
-          nameLocation: "middle",
-          nameGap: 48,
-          gridIndex: 0,
-          position: "right",
-          offset: 52,
-          min: heartRateRange.min,
-          max: heartRateRange.max
-        },
-        {
-          type: "value",
-          name: "配速 /km",
-          nameLocation: "middle",
-          nameGap: 46,
-          inverse: true,
-          gridIndex: 1,
-          min: paceRange.min,
-          max: paceRange.max,
-          axisLabel: { formatter: (value: number) => formatPace(value) }
-        },
-        {
-          type: "value",
-          name: "心率 bpm",
-          nameLocation: "middle",
-          nameGap: 48,
-          gridIndex: 1,
-          position: "right",
-          min: heartRateRange.min,
-          max: heartRateRange.max
-        },
-        {
-          type: "value",
-          name: "心率 bpm",
-          nameLocation: "middle",
-          nameGap: 46,
-          gridIndex: 2,
-          min: heartRateRange.min,
-          max: heartRateRange.max
-        },
-        {
-          type: "value",
-          name: `${volumeLabel} km`,
-          nameLocation: "middle",
-          nameGap: 44,
-          gridIndex: 3,
-          min: volumeDistanceRange.min,
-          max: volumeDistanceRange.max
-        },
-        {
-          type: "value",
-          name: "体重 kg",
-          nameLocation: "middle",
-          nameGap: 46,
-          gridIndex: 4,
-          min: weightRange.min,
-          max: weightRange.max
-        }
-      ],
-      series: [
-        { name: "实际配速", type: "line", data: paces, smooth: true, symbolSize: 8 },
-        { name: "3次移动平均", type: "line", data: paceAverage, smooth: true, lineStyle: { type: "dashed", width: 2 }, symbol: "none" },
-        { name: "单次距离", type: "bar", yAxisIndex: 1, data: distances, barMaxWidth: 20, opacity: 0.42 },
-        { name: "平均心率", type: "line", yAxisIndex: 2, data: heartRates, smooth: true, symbolSize: 7 },
-        {
-          name: "体重-配速",
-          type: "scatter",
-          xAxisIndex: 1,
-          yAxisIndex: 3,
-          data: weightPaceScatter,
-          symbolSize: (value: number[]) => Math.max(8, Math.min(24, value[2] * 1.5))
-        },
-        {
-          name: "体重-心率",
-          type: "scatter",
-          xAxisIndex: 1,
-          yAxisIndex: 4,
-          data: weightHeartRateScatter,
-          symbolSize: (value: number[]) => Math.max(8, Math.min(24, value[2] * 1.5))
-        },
-        {
-          name: "配速-心率",
-          type: "scatter",
-          xAxisIndex: 2,
-          yAxisIndex: 5,
-          data: paceHeartScatter,
-          symbolSize: (value: number[]) => Math.max(8, Math.min(24, value[2] * 1.5))
-        },
-        {
-          name: "心率拟合",
-          type: "line",
-          xAxisIndex: 2,
-          yAxisIndex: 5,
-          data: paceHeartLine,
-          symbol: "none",
-          lineStyle: { type: "dashed", width: 2 }
-        },
-        {
-          name: volumeLabel,
-          type: "bar",
-          xAxisIndex: 3,
-          yAxisIndex: 6,
-          data: volumeData.map((item) => Number(item.distanceKm.toFixed(1))),
-          barMaxWidth: 28
-        },
-        {
-          name: volumeLongestLabel,
-          type: "line",
-          xAxisIndex: 3,
-          yAxisIndex: 6,
-          data: volumeData.map((item) => Number(item.longestDistanceKm.toFixed(1))),
-          smooth: true,
-          symbolSize: 8
-        },
-        {
-          name: "体重",
-          type: "line",
-          xAxisIndex: 4,
-          yAxisIndex: 7,
-          data: weightValues,
-          smooth: true,
-          symbolSize: 8
-        }
-      ]
-    });
-    let resizeFrame = 0;
-    const resize = () => {
-      cancelAnimationFrame(resizeFrame);
-      resizeFrame = requestAnimationFrame(() => {
-        if (!chart.isDisposed() && ref.current && ref.current.clientWidth > 0 && ref.current.clientHeight > 0) chart.resize();
-      });
-    };
-    const resizeObserver = new ResizeObserver(resize);
-    resizeObserver.observe(ref.current);
-    window.addEventListener("resize", resize);
-    return () => {
-      window.removeEventListener("resize", resize);
-      resizeObserver.disconnect();
-      cancelAnimationFrame(resizeFrame);
-      chart.dispose();
-    };
-  }, [runs, weights, volumeMode]);
-
-  return (
-    <div className="research-chart">
-      <div className="chart-volume-tabs" aria-label="跑量图切换">
-        <button type="button" className={volumeMode === "weekly" ? "active" : ""} onClick={() => setVolumeMode("weekly")}>
-          周跑量
-        </button>
-        <button type="button" className={volumeMode === "monthly" ? "active" : ""} onClick={() => setVolumeMode("monthly")}>
-          月跑量
-        </button>
-      </div>
-      <div className="chart" ref={ref} style={{ minWidth: chartMinWidth }} />
-    </div>
-  );
-}
-
 function xAxisZoom(count: number, visibleCount = 8): echarts.EChartsOption["dataZoom"] {
   const start = count > visibleCount ? Math.max(0, ((count - visibleCount) / count) * 100) : 0;
   return [
@@ -1738,6 +1456,9 @@ function interactiveChartOption(option: echarts.EChartsOption, zoomState?: Chart
   };
 }
 
+type ChartInitializer = typeof import("./chartRuntime").init;
+const ChartEngineContext = createContext<ChartInitializer | null>(null);
+
 function ChartCanvas({
   option,
   className = "",
@@ -1751,8 +1472,9 @@ function ChartCanvas({
   interaction: ChartInteractionMode;
   zoomKey?: string;
 }) {
+  const initChart = useContext(ChartEngineContext);
   const ref = useRef<HTMLDivElement | null>(null);
-  const chartRef = useRef<echarts.ECharts | null>(null);
+  const chartRef = useRef<ReturnType<ChartInitializer> | null>(null);
   const optionRef = useRef(option);
   const interactionRef = useRef(interaction);
   const zoomKeyRef = useRef(zoomKey);
@@ -1768,9 +1490,9 @@ function ChartCanvas({
   zoomKeyRef.current = zoomKey;
 
   useEffect(() => {
-    if (!ref.current) return;
+    if (!ref.current || !initChart) return;
     const element = ref.current;
-    const chart = echarts.init(element);
+    const chart = initChart(element);
     chartRef.current = chart;
 
     const clearSelection = () => {
@@ -1938,7 +1660,7 @@ function ChartCanvas({
       chart.dispose();
       chartRef.current = null;
     };
-  }, [selectionId]);
+  }, [initChart, selectionId]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -1951,7 +1673,7 @@ function ChartCanvas({
     pinnedRef.current = false;
     setSelection(null);
     chart.setOption(interactiveChartOption(option, zoomStatesRef.current.get(zoomKey)), true);
-  }, [option, zoomKey]);
+  }, [initChart, option, zoomKey]);
 
   return (
     <div className={`chart-interaction-shell ${selection ? "has-selection" : ""}`}>
@@ -2646,14 +2368,115 @@ function WeightTrendChart({ weights }: { weights: WeightRecord[] }) {
   );
 }
 
-function IndependentResearchCharts({ runs, weights }: { runs: RunningRecord[]; weights: WeightRecord[] }) {
+type ResearchView = "run" | "volume" | "heart" | "weight" | "relation";
+
+function TrainingTrends({ runs, weights }: { runs: RunningRecord[]; weights: WeightRecord[] }) {
+  const [view, setView] = useState<ResearchView>(runs.length ? "run" : "weight");
+  const [runtime, setRuntime] = useState<{ init: ChartInitializer } | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void import("./chartRuntime").then(
+      (engine) => { if (!cancelled) setRuntime(engine); },
+      () => { if (!cancelled) setFailed(true); }
+    );
+    return () => { cancelled = true; };
+  }, []);
+
+  if (failed) return <p className="empty-chart" role="alert">趋势图加载失败，请刷新页面重试。记录仍可正常查看。</p>;
+  if (!runtime) return <p className="empty-chart" role="status">正在加载趋势图…</p>;
+
+  const choices: Array<{ key: ResearchView; label: string }> = [];
+  if (runs.length) choices.push({ key: "run", label: "配速趋势" }, { key: "volume", label: "跑量" }, { key: "heart", label: "配速与心率" });
+  if (weights.length) choices.push({ key: "weight", label: "体重" });
+  if (runs.length && weights.length) choices.push({ key: "relation", label: "体重与表现" });
+  const selected = choices.some((choice) => choice.key === view) ? view : choices[0]?.key;
   return (
-    <div className="research-chart">
-      {runs.length > 0 && <RunTrendChart runs={runs} />}
-      {runs.length > 0 && weights.length > 0 && <WeightRelationChart runs={runs} weights={weights} />}
-      {runs.length > 0 && <PaceHeartChart runs={runs} />}
-      {runs.length > 0 && <VolumeChart runs={runs} />}
-      {weights.length > 0 && <WeightTrendChart weights={weights} />}
+    <ChartEngineContext.Provider value={runtime.init}>
+      <div className="chart-volume-tabs training-chart-controls" role="group" aria-label="选择趋势图">
+        {choices.map(({ key, label }) => (
+          <button key={key} type="button" className={selected === key ? "active" : ""} aria-pressed={selected === key} onClick={() => setView(key)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="research-chart">
+        {selected === "run" && <RunTrendChart runs={runs} />}
+        {selected === "volume" && <VolumeChart runs={runs} />}
+        {selected === "heart" && <PaceHeartChart runs={runs} />}
+        {selected === "weight" && <WeightTrendChart weights={weights} />}
+        {selected === "relation" && <WeightRelationChart runs={runs} weights={weights} />}
+      </div>
+    </ChartEngineContext.Provider>
+  );
+}
+
+function TrainingOverview({ runs, ready, failed, onAdd, onHistory }: {
+  runs: RunningRecord[];
+  ready: boolean;
+  failed: boolean;
+  onAdd: () => void;
+  onHistory: () => void;
+}) {
+  const today = () => calendarDateFromDateTime(new Date().toISOString());
+  const [todayKey, setTodayKey] = useState(today);
+  useEffect(() => {
+    const update = () => setTodayKey(today());
+    document.addEventListener("visibilitychange", update);
+    const timeout = window.setInterval(update, 60_000);
+    return () => {
+      document.removeEventListener("visibilitychange", update);
+      window.clearInterval(timeout);
+    };
+  }, []);
+  const week = useMemo(() => buildWeekSummary(runs, todayKey), [runs, todayKey]);
+  const latest = runs[0];
+  const maxDistance = Math.max(1, ...week.days.map((day) => day.distanceKm));
+  const weekdayLabels = ["一", "二", "三", "四", "五", "六", "日"];
+  const waiting = failed ? "记录未加载" : "正在加载…";
+  return (
+    <div className="training-overview" aria-label="跑步概览">
+      <section className="training-week-card" aria-labelledby="training-week-title">
+        <div className="training-week-header">
+          <div>
+            <p className="training-tag">训练总览</p>
+            <h2 id="training-week-title">本周跑量</h2>
+            <p className="training-date"><time dateTime={week.days[0].date}>{week.days[0].date.slice(5).replace("-", "/")}</time> 至 <time dateTime={week.days[6].date}>{week.days[6].date.slice(5).replace("-", "/")}</time> · 北京时间</p>
+          </div>
+          <button type="button" className="primary-button training-add" onClick={onAdd}>
+            <span aria-hidden="true">＋</span> 记跑步
+          </button>
+        </div>
+        <div className="training-week-body">
+          <div className="training-total">
+            {ready ? <><strong>{week.distanceKm.toFixed(1)} <small>km</small></strong><p>{week.runCount} 次跑步{week.runCount > 0 ? ` · 最长 ${week.longestDistanceKm.toFixed(1)} km` : ""}</p></> : <p>{waiting}</p>}
+          </div>
+          {ready && <ol className="training-week-bars" aria-label="周一至周日的每日里程">
+            {week.days.map((day, index) => (
+              <li key={day.date} aria-label={`周${weekdayLabels[index]}，${day.distanceKm.toFixed(1)} 公里`}>
+                <span className="training-bar-track" aria-hidden="true"><i style={{ height: day.distanceKm === 0 ? "3px" : `max(3px, ${day.distanceKm / maxDistance * 100}%)` }} /></span>
+                <span aria-hidden="true">{weekdayLabels[index]}</span>
+              </li>
+            ))}
+          </ol>}
+        </div>
+      </section>
+      <section className="training-recent-card" aria-labelledby="training-recent-title">
+        <div className="training-recent-header">
+          <div><p className="training-tag">最近活动</p><h2 id="training-recent-title">最近一次跑步</h2></div>
+          {latest && <button type="button" className="ghost-button training-history" onClick={onHistory}>看历史 <span aria-hidden="true">›</span></button>}
+        </div>
+        {latest ? (
+          <><time dateTime={runLocalDate(latest)} className="training-date">{runLocalDate(latest)}</time>
+            <dl className="training-recent-metrics">
+              <div><dt>距离</dt><dd>{latest.distanceKm.toFixed(2)} <small>km</small></dd></div>
+              <div><dt>配速</dt><dd>{formatPace(latest.avgPaceSecPerKm)} <small>/km</small></dd></div>
+              <div><dt>用时</dt><dd>{formatDuration(latest.durationSec)}</dd></div>
+            </dl>
+          </>
+        ) : <p className="training-date">{ready ? "还没有跑步记录，跑完就能记下来。" : waiting}</p>}
+      </section>
     </div>
   );
 }
@@ -3756,16 +3579,19 @@ function VdotPage({ runs }: { runs: RunningRecord[] }) {
 }
 
 function RunForm({
+  runs,
   editingRun,
   shoes,
   onCancelEdit,
   onSaved
 }: {
+  runs: RunningRecord[];
   editingRun: RunningRecord | null;
   shoes: RunningShoe[];
   onCancelEdit: () => void;
   onSaved: (run: RunningRecord) => void;
 }) {
+  const saving = useRef(false);
   const [draft, setDraft] = useState<RunDraft>(() => (editingRun ? draftFromRun(editingRun) : newRunDraft()));
   const [files, setFiles] = useState<File[]>([]);
   const [filePreviews, setFilePreviews] = useState<string[]>([]);
@@ -3836,6 +3662,8 @@ function RunForm({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (saving.current) return;
+    saving.current = true;
     setBusy(true);
     setMessage("");
     try {
@@ -3848,6 +3676,15 @@ function RunForm({
           !Number.isFinite(Number(draft.avgCadenceSpm)) || Number(draft.avgCadenceSpm) < 1) {
         setMobileSections((current) => ({ ...current, performance: true }));
         throw new Error("请在跑步表现中填写平均心率和平均步频（均需大于 0）。");
+      }
+      // Check before uploading: cancelling a suspected duplicate must not leave orphan images.
+      const { dateTime, localDate } = resolveRunTime(draft.dateTime, editingRun);
+      const duplicate = findLikelyDuplicate(runs, { id: draft.id, dateTime, distanceKm, durationSec });
+      if (duplicate && !window.confirm(
+        `已有一条开始时间、距离和用时相同的记录：${runLocalDate(duplicate)}，${duplicate.distanceKm.toFixed(2)} km，${formatDuration(duplicate.durationSec)}。确认仍要保存吗？`
+      )) {
+        setMessage("已取消保存，输入和截图已保留，请先核对历史记录。");
+        return;
       }
       const uploaded = files.length > 0 ? await api.uploadScreenshots(draft.id, files) : { keys: [] };
       const splits: RunSplit[] = draft.splits.map((split, index) => split.kind === "tail"
@@ -3871,8 +3708,8 @@ function RunForm({
           });
       const payload: RunningRecord = {
         id: draft.id,
-        dateTime: new Date(draft.dateTime).toISOString(),
-        localDate: draft.dateTime.slice(0, 10),
+        dateTime,
+        localDate,
         shoeId: draft.shoeId || null,
         distanceKm,
         durationSec,
@@ -3881,8 +3718,8 @@ function RunForm({
         avgCadenceSpm: parseNumber(draft.avgCadenceSpm),
         avgHeartRateBpm: parseNumber(draft.avgHeartRateBpm),
         effortScore: draft.effortScore ? parseNumber(draft.effortScore) : null,
-        effortSource: draft.effortScore ? "apple-watch" : null,
-        performanceType: draft.performanceType === "race" ? "race" : null,
+        effortSource: draft.effortScore ? (editingRun?.effortSource ?? "apple-watch") : null,
+        performanceType: draft.performanceType || null,
         elevationGainM: draft.elevationGainM ? parseNumber(draft.elevationGainM) : null,
         weather: {
           temperatureC: draft.temperatureC ? parseNumber(draft.temperatureC) : null,
@@ -3910,6 +3747,7 @@ function RunForm({
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "保存失败。");
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
@@ -3991,7 +3829,7 @@ function RunForm({
       <div className="panel-heading">
         <div>
           <p className="eyebrow">Run Entry</p>
-          <h2>{editingRun ? "编辑跑步记录" : "跑步记录"}</h2>
+          <h2 id="record-run" className="record-focus-target" tabIndex={-1}>{editingRun ? "编辑跑步记录" : "跑步记录"}</h2>
         </div>
         <div className="inline-actions">
           {editingRun && (
@@ -4015,7 +3853,7 @@ function RunForm({
       <form className="data-form run-form" onSubmit={submit}>
         <label className="wide">
           日期时间
-          <input type="datetime-local" value={draft.dateTime} onChange={(event) => setField("dateTime", event.target.value)} />
+          <input type="datetime-local" required value={draft.dateTime} onChange={(event) => setField("dateTime", event.target.value)} />
         </label>
         <label className="wide">
           本次跑鞋
@@ -4095,6 +3933,7 @@ function RunForm({
               <select value={draft.performanceType} onChange={(event) => setField("performanceType", event.target.value as RunDraft["performanceType"])}>
                 <option value="">普通跑步</option>
                 <option value="race">比赛</option>
+                <option value="time-trial">计时测试</option>
               </select>
             </label>
             <label>
@@ -4522,7 +4361,7 @@ function WeightForm({
       <div className="panel-heading">
         <div>
           <p className="eyebrow">Weight Entry</p>
-          <h2>{editingWeight ? "编辑体重记录" : "体重记录"}</h2>
+          <h2 id="record-weight" className="record-focus-target" tabIndex={-1}>{editingWeight ? "编辑体重记录" : "体重记录"}</h2>
         </div>
         {editingWeight && (
           <button type="button" className="ghost-button" onClick={onCancelEdit} disabled={busy}>
@@ -4605,7 +4444,7 @@ function HistoryManager({
   onDeleteWeight: (weight: WeightRecord) => void;
   deleting?: boolean;
 }) {
-  const months = groupHistoryByMonth(runs, weights);
+  const months = useMemo(() => groupHistoryByMonth(runs, weights), [runs, weights]);
   const shoeNames = useMemo(() => new Map(shoes.map((shoe) => [shoe.id, shoe.name])), [shoes]);
   const [expandedMonths, setExpandedMonths] = useState<Set<string>>(() => new Set());
 
@@ -4626,7 +4465,7 @@ function HistoryManager({
       <div className="panel-heading">
         <div>
           <p className="eyebrow">History</p>
-          <h2>历史记录管理</h2>
+          <h2 id="record-history" className="record-focus-target" tabIndex={-1}>历史记录管理</h2>
         </div>
       </div>
       <div className="history-list">
@@ -4756,7 +4595,6 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
   const [weights, setWeights] = useState<WeightRecord[]>([]);
   const [runnerProfile, setRunnerProfile] = useState<RunnerProfile | null>(null);
   const [deepseekStatus, setDeepseekStatus] = useState<DeepseekKeyStatus>({ configured: false, maskedKey: null, updatedAt: null, customPrompt: "" });
-  const [prediction, setPrediction] = useState<PredictionResult | null>(null);
   const [aiAnalysis, setAiAnalysis] = useState<AiPredictionAnalysis | null>(null);
   const [deepAnalysis, setDeepAnalysis] = useState<AiDeepAnalysis | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
@@ -4798,18 +4636,35 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
   const [deleteFailure, setDeleteFailure] = useState<{ message: string; run?: RunningRecord; weight?: WeightRecord } | null>(null);
   const [weightSaveError, setWeightSaveError] = useState("");
   const [activeView, setActiveView] = useState<AppView>("home");
+  const [trendOpen, setTrendOpen] = useState(false);
+  const [savedRun, setSavedRun] = useState<RunningRecord | null>(null);
+  const savedRunBanner = useRef<HTMLElement | null>(null);
+  const [recordTarget, setRecordTarget] = useState<{ id: "record-run" | "record-weight" | "record-history" } | null>(null);
 
   function switchView(view: AppView) {
     setActiveView(view);
     requestAnimationFrame(() => window.scrollTo({ top: 0 }));
   }
 
-  function scrollToForms() {
+  function goToRecord(id: "record-run" | "record-weight" | "record-history") {
     setActiveView("records");
-    requestAnimationFrame(() => {
-      document.querySelector(".records-page")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
+    setRecordTarget({ id });
   }
+
+  useEffect(() => {
+    if (activeView !== "records" || !recordTarget) return;
+    const target = document.getElementById(recordTarget.id);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "start" });
+    setRecordTarget(null);
+  }, [activeView, recordTarget]);
+
+  useEffect(() => {
+    if (activeView !== "records" || !savedRun) return;
+    const banner = savedRunBanner.current;
+    banner?.focus({ preventScroll: true });
+    banner?.scrollIntoView({ block: "nearest" });
+  }, [activeView, savedRun]);
 
   async function refresh(resources = Object.keys(dashboardResourceLabels) as DashboardResource[]) {
     const version = ++loadVersion.current;
@@ -4876,19 +4731,18 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     };
   }, []);
 
-  useEffect(() => {
+  const prediction = useMemo(() => {
+    if (activeView !== "prediction") return null;
     try {
-      setPrediction(
-        buildPrediction(runs, weights, targetDistance, {
-          targetFinishSec: appliedPredictionMode === "finish-date" ? parseDuration(appliedTargetFinishInput) : null,
-          targetDate: appliedPredictionMode === "date-finish" ? appliedTargetDateInput : null,
-          runnerProfile
-        })
-      );
+      return buildPrediction(runs, weights, targetDistance, {
+        targetFinishSec: appliedPredictionMode === "finish-date" ? parseDuration(appliedTargetFinishInput) : null,
+        targetDate: appliedPredictionMode === "date-finish" ? appliedTargetDateInput : null,
+        runnerProfile
+      });
     } catch {
-      setPrediction(null);
+      return null;
     }
-  }, [runs, weights, runnerProfile, targetDistance, appliedPredictionMode, appliedTargetFinishInput, appliedTargetDateInput]);
+  }, [activeView, runs, weights, runnerProfile, targetDistance, appliedPredictionMode, appliedTargetFinishInput, appliedTargetDateInput]);
 
   const aiTargetFinishSec = appliedPredictionMode === "finish-date" ? parseDuration(appliedTargetFinishInput) : null;
   const aiTargetDate = appliedPredictionMode === "date-finish" ? appliedTargetDateInput : null;
@@ -5060,6 +4914,11 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     setRuns((current) => sortRuns([run, ...current.filter((item) => item.id !== run.id)]));
   }
 
+  function saveRunAndShow(run: RunningRecord) {
+    upsertRun(run);
+    setSavedRun(run);
+  }
+
   function upsertWeight(weight: WeightRecord, previousDate: string | null = null) {
     setWeights((current) =>
       sortWeights([weight, ...current.filter((item) => item.date !== weight.date && item.date !== previousDate)])
@@ -5077,15 +4936,18 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
 
   const summary = useMemo(() => {
     const totalDistance = runs.reduce((sum, run) => sum + run.distanceKm, 0);
-    const bestPace = runs.length ? Math.min(...runs.map((run) => run.avgPaceSecPerKm)) : null;
+    const bestPace = runs.reduce<number | null>((best, run) => {
+      const pace = run.avgPaceSecPerKm;
+      return Number.isFinite(pace) && pace > 0 && (best === null || pace < best) ? pace : best;
+    }, null);
     const latestWeight = weights[0]?.weightKg ?? null;
     return { totalDistance, bestPace, latestWeight };
   }, [runs, weights]);
 
   const heartRateBaseline = useMemo(() => buildHeartRateBaseline(runnerProfile, runs), [runnerProfile, runs]);
   const predictionBacktest = useMemo(
-    () => buildPredictionBacktest(runs, weights, { runnerProfile }),
-    [runs, weights, runnerProfile]
+    () => activeView === "prediction" ? buildPredictionBacktest(runs, weights, { runnerProfile }) : null,
+    [activeView, runs, weights, runnerProfile]
   );
 
   const targetIsDirty =
@@ -5158,6 +5020,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     try {
       await api.deleteRun(run.id);
       if (editingRun?.id === run.id) setEditingRun(null);
+      setSavedRun((current) => current?.id === run.id ? null : current);
       setRuns((current) => current.filter((item) => item.id !== run.id));
     } catch (error) {
       setDeleteFailure({ run, message: error instanceof Error ? error.message : "请稍后重试。" });
@@ -5310,7 +5173,14 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
 
       {activeView === "home" && (
         <section className="home-dashboard">
-          <section className="summary-grid" aria-label="跑步数据概览">
+          <TrainingOverview
+            runs={runs}
+            ready={loadedResources.runs === true}
+            failed={Boolean(loadErrors.runs)}
+            onAdd={() => { setEditingRun(null); setSavedRun(null); goToRecord("record-run"); }}
+            onHistory={() => goToRecord("record-history")}
+          />
+          <section className="summary-grid" aria-label="累计数据概览">
             <div className="metric-card">
               <span>累计距离</span>
               <strong>{loadedResources.runs ? `${summary.totalDistance.toFixed(1)} km` : "待加载"}</strong>
@@ -5329,24 +5199,25 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
             </div>
           </section>
 
-          <section className="hero-grid">
-            <div className="chart-panel">
-              <div className="panel-heading chart-heading">
-                <div>
-                  <p className="eyebrow">Trend Model</p>
-                  <h2>跑步表现与训练负荷</h2>
-                </div>
+          <section className="panel training-trends-panel">
+            <div className="training-recent-header">
+              <div>
+                <p className="training-tag">深入分析</p>
+                <h2>跑步表现与训练负荷</h2>
+                <p className="training-date">配速、心率、跑量及体重趋势</p>
               </div>
-              {runs.length || weights.length ? (
-                <IndependentResearchCharts runs={runs} weights={weights} />
-              ) : (
-                <div className="empty-chart">
-                  {loadedResources.runs && loadedResources.weights
-                    ? "保存跑步或体重记录后显示趋势图。"
-                    : loading ? "正在加载跑步和体重记录..." : "数据尚未完整加载，请重试。"}
-                </div>
-              )}
+              {(runs.length > 0 || weights.length > 0) && <button
+                type="button"
+                className="ghost-button training-history"
+                aria-expanded={trendOpen}
+                aria-controls="training-trends-body"
+                onClick={() => setTrendOpen((open) => !open)}
+              >{trendOpen ? "收起趋势图" : "展开趋势图"}</button>}
             </div>
+            <div id="training-trends-body" hidden={!trendOpen}>
+              {trendOpen && (runs.length > 0 || weights.length > 0) && <TrainingTrends runs={runs} weights={weights} />}
+            </div>
+            {runs.length === 0 && weights.length === 0 && loadedResources.runs && loadedResources.weights && <p className="training-date">保存记录后可查看趋势。</p>}
           </section>
         </section>
       )}
@@ -5392,7 +5263,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               {targetError && <p className="target-error">{targetError}</p>}
             </form>
           </section>
-          <PredictionPanel
+          {predictionBacktest && <PredictionPanel
             prediction={prediction}
             mode={appliedPredictionMode}
             backtest={predictionBacktest}
@@ -5416,19 +5287,28 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
             }}
             onSaveDeepPrompt={saveDeepPrompt}
             onRequestDeepAnalysis={requestDeepAnalysis}
-          />
+          />}
         </section>
       )}
 
       {activeView === "records" && (
         <section className="records-page">
+          <nav className="panel record-quick-links" aria-label="记录工具">
+            <button type="button" className="ghost-button" onClick={() => goToRecord("record-run")}>跑步记录</button>
+            <button type="button" className="ghost-button" onClick={() => goToRecord("record-weight")}>体重记录</button>
+            <button type="button" className="ghost-button" onClick={() => goToRecord("record-history")}>历史记录</button>
+          </nav>
+          {savedRun && <section className="panel record-saved-banner record-focus-target" ref={savedRunBanner} tabIndex={-1} aria-label="保存结果">
+            <div role="status"><strong>跑步记录已保存</strong><p>{runLocalDate(savedRun)} · {savedRun.distanceKm.toFixed(2)} km · {formatPace(savedRun.avgPaceSecPerKm)} /km</p></div>
+            <button type="button" className="ghost-button" onClick={() => { setSavedRun(null); switchView("home"); }}>查看更新后的跑量</button>
+          </section>}
           {weightSaveError && (
             <section className="data-load-error" role="alert" aria-label="体重保存失败">
               <div><strong>体重保存请求失败</strong><p>{weightSaveError}</p></div>
             </section>
           )}
           <section className="workspace-grid">
-            <RunForm shoes={shoes} editingRun={editingRun} onCancelEdit={() => setEditingRun(null)} onSaved={upsertRun} />
+            <RunForm runs={runs} shoes={shoes} editingRun={editingRun} onCancelEdit={() => setEditingRun(null)} onSaved={saveRunAndShow} />
             <div className="side-column">
               <WeightForm
                 weights={weights}
@@ -5450,13 +5330,14 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
             shoes={shoes}
             weights={weights}
             onEditRun={(run) => {
+              setSavedRun(null);
               setEditingRun(run);
-              scrollToForms();
+              goToRecord("record-run");
             }}
             onEditWeight={(weight) => {
               setWeightSaveError("");
               setEditingWeight(weight);
-              scrollToForms();
+              goToRecord("record-weight");
             }}
             onDeleteRun={deleteRunRecord}
             onDeleteWeight={deleteWeightRecord}

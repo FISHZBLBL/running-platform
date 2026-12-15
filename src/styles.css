@@ -6732,3 +6732,51 @@ textarea:focus {
     transform: none;
   }
 }
+
+/* Training home: an actionable current-week view before cumulative science charts. */
+.training-overview { display: grid; grid-template-columns: minmax(0, 1.33fr) minmax(0, 1fr); gap: 16px; }
+.training-week-card, .training-recent-card, .training-trends-panel {
+  min-width: 0; padding: clamp(16px, 2.1vw, 27px); border-radius: 9px;
+}
+.training-week-card { color: #f8fcff; background: linear-gradient(130deg, #123451, #10253b 77%); border: 1px solid #183e5d; }
+.training-recent-card { background: #fff; border: 1px solid var(--line-soft); }
+.training-week-header, .training-recent-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.training-overview h2, .training-trends-panel h2 { margin: 5px 0; font-size: clamp(18px, 2vw, 22px); line-height: 1.18; }
+.training-tag { margin: 0; color: #3a617a; font-size: 12px; font-weight: 750; letter-spacing: .06em; }
+.training-date { margin: 7px 0 0; color: #52667a; font-size: 13px; line-height: 1.55; }
+.training-week-card :is(.training-tag, .training-date) { color: #b8d6e9; }
+.training-week-card .training-add { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; padding: 9px 14px; white-space: nowrap; color: #10354d; background: #d1eff5; border: 1px solid #99d5e6; }
+.training-week-card .training-add:hover { background: #e7f8fb; }
+.training-add span { font-size: 17px; line-height: 1; }
+.training-week-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(125px, 1fr); gap: 16px; align-items: end; margin-top: 16px; }
+.training-total > strong { display: block; font-size: clamp(30px, 4vw, 50px); font-variant-numeric: tabular-nums; letter-spacing: -.04em; line-height: 1.03; }
+.training-total strong small { font-size: .42em; font-weight: 650; letter-spacing: 0; }
+.training-total p { margin: 6px 0 0; font-size: 12px; color: #c0d8e8; }
+.training-week-bars { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; align-items: end; list-style: none; justify-self: stretch; padding: 0; margin: 0; }
+.training-week-bars li { min-width: 0; text-align: center; font-size: 10px; color: #c0d8e8; }
+.training-bar-track { display: flex; width: min(100%, 19px); height: 36px; align-items: end; margin: 0 auto 4px; }
+.training-bar-track i { display: block; width: 100%; border-radius: 3px 3px 0 0; background: #82d8e3; }
+.training-history { align-self: start; min-height: 44px; padding-inline: 12px; white-space: nowrap; }
+.training-recent-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 15px 0 0; }
+.training-recent-metrics > div { min-width: 0; border-top: 1px solid var(--line-soft); padding-top: 10px; }
+.training-recent-metrics dt { color: #52667a; font-size: 12px; }
+.training-recent-metrics dd { margin: 3px 0 0; overflow-wrap: anywhere; font-size: clamp(15px, 2.4vw, 23px); font-variant-numeric: tabular-nums; font-weight: 750; color: var(--ink-strong); }
+.training-recent-metrics dd small { font-size: .55em; color: #52667a; }
+.training-trends-panel .training-chart-controls { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 4px; width: fit-content; margin: 15px 0 10px; }
+.training-trends-panel .training-chart-controls button { min-height: 44px; padding-inline: 12px; }
+.record-quick-links { display: flex; gap: 8px; padding: 10px; flex-wrap: wrap; align-items: center; }
+.record-quick-links button, .record-saved-banner button { min-height: 44px; }
+.record-focus-target { scroll-margin-top: 14px; }
+.record-focus-target:focus { outline: 2px solid #377e9d; outline-offset: 3px; }
+.record-saved-banner { display: flex; gap: 10px 16px; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 12px 16px; border-left: 4px solid #2e8868; }
+.record-saved-banner p { margin: 4px 0 0; color: #52667a; font-size: 13px; }
+@media (max-width: 720px) {
+  .training-overview { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .training-week-card, .training-recent-card, .training-trends-panel { padding: 14px; }
+  .training-week-body { grid-template-columns: minmax(0, 1fr) minmax(115px, 1fr); }
+  .training-recent-metrics { margin-top: 9px; }
+  .training-recent-metrics > div { padding-top: 7px; }
+  .training-recent-header { gap: 7px; }
+  .record-quick-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .record-quick-links button { min-width: 0; padding-inline: 4px; }
+}
