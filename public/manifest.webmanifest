@@ -12,10 +12,22 @@
   "theme_color": "#176d9d",
   "icons": [
     {
-      "src": "/favicon.png",
+      "src": "/brand/running-mark-20261216-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/running-mark-20261216-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/running-mark-20261216-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }
