@@ -30,7 +30,7 @@ function Track({distance,identity,status}:{distance:number;identity:string;statu
 }
 const compact=(date:string)=>date.slice(5).replace('-','.');
 const today=()=>calendarDateFromDateTime(new Date().toISOString());
-type Props={runs:RunningRecord[];username:string;ready:boolean;failed:boolean;onAdd:()=>void;onHistory:()=>void};
+type Props={runs:RunningRecord[];username:string;ready:boolean;failed:boolean;onAdd:()=>void;onHistory:(run:RunningRecord)=>void};
 export function TrackHome({runs,username,ready,failed,onAdd,onHistory}:Props){
  const [day,setDay]=useState(today),[offset,setOffset]=useState(0),[daily,setDaily]=useState(false);
  useEffect(()=>{const fn=()=>setDay(today());document.addEventListener('visibilitychange',fn);const t=setInterval(fn,60000);return()=>{clearInterval(t);document.removeEventListener('visibilitychange',fn)}},[]);
@@ -41,7 +41,7 @@ export function TrackHome({runs,username,ready,failed,onAdd,onHistory}:Props){
  const sec=Math.round(latest?.avgPaceSecPerKm||0);const pace=sec?Math.floor(sec/60)+'′'+String(sec%60).padStart(2,'0')+'″/km':'—';
  const status=failed?'暂未载入':!ready?'载入中':'';
  return <section className="c1-page" aria-label="跑步概览"><header className="c1-header"><h1>{offset===0?'本周跑步':'每周跑步'}</h1><button type="button" className="c1-add" onClick={onAdd}><Plus size={18}/>记跑步</button></header>
- <div className="c1-period"><button aria-label="上一周" onClick={()=>setOffset(n=>n-1)}><ChevronLeft/></button><button className="c1-date" aria-label="查看每天的跑量" aria-expanded={daily} onClick={()=>setDaily(s=>!s)}>{compact(start)} – {compact(end)}</button><button aria-label="下一周" disabled={!offset} onClick={()=>setOffset(n=>Math.min(0,n+1))}><ChevronRight/></button></div>
+ <div className="c1-period"><button aria-label="上一周" onClick={()=>setOffset(n=>n-1)}><ChevronLeft/></button><button className="c1-date" aria-label="展开或收起本周每日跑量（只读）" aria-expanded={daily} onClick={()=>setDaily(s=>!s)}>{compact(start)} – {compact(end)}</button><button aria-label="下一周" disabled={!offset} onClick={()=>setOffset(n=>Math.min(0,n+1))}><ChevronRight/></button></div>
  {daily&&<ol className="c1-days" aria-label="每日跑量">{week.days.map((d,i)=><li key={d.date}><span>周{'一二三四五六日'[i]}</span><b>{status?'—':d.distanceKm.toFixed(1)}</b><small>km</small></li>)}</ol>}
- <div className="c1-dashboard"><Track distance={week.distanceKm} identity={username+':'+start} status={status}/><div className="c1-data"><div className="c1-stats"><div><span>{offset?'当周':'本周'}</span><strong>{status?'—':week.runCount}<small> 次</small></strong></div><div><span>最长</span><strong>{status?'—':week.longestDistanceKm.toFixed(1)}<small> km</small></strong></div></div><button className="c1-recent" type="button" onClick={latest?onHistory:onAdd}><span>最近一次</span><b>{latest?compact(runLocalDate(latest))+' · '+latest.distanceKm.toFixed(1)+' km · '+pace:status||'暂无记录，去记跑步'}</b><ChevronRight size={19}/></button><p className="c1-footnote">按里程折算 · 400 米标准跑道</p></div></div></section>
+ <div className="c1-dashboard"><Track distance={week.distanceKm} identity={username+':'+start} status={status}/><div className="c1-data"><div className="c1-stats"><div><span>{offset?'当周':'本周'}</span><strong>{status?'—':week.runCount}<small> 次</small></strong></div><div><span>最长</span><strong>{status?'—':week.longestDistanceKm.toFixed(1)}<small> km</small></strong></div></div><button className="c1-recent" type="button" onClick={latest?()=>onHistory(latest):onAdd}><span>最近一次</span><b>{latest?compact(runLocalDate(latest))+' · '+latest.distanceKm.toFixed(1)+' km · '+pace:status||'暂无记录，去记跑步'}</b><ChevronRight size={19}/></button><p className="c1-footnote">按里程折算 · 400 米标准跑道</p></div></div></section>
 }

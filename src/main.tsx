@@ -6,6 +6,7 @@ import "./shoe-library.css";
 import "./shortflows.css";
 import "./c1-home.css";
 import "./c1-views.css";
+import "./fitness.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

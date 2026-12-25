@@ -2597,7 +2597,7 @@ function PredictionPanel({
   promptError,
   onDeepPromptChange,
   onSaveDeepPrompt,
-  onRequestDeepAnalysis
+  onRequestDeepAnalysis, onRetryAi
 }: {
   prediction: PredictionResult | null;
   mode: PredictionMode;
@@ -2619,7 +2619,9 @@ function PredictionPanel({
   onDeepPromptChange: (value: string) => void;
   onSaveDeepPrompt: () => Promise<void>;
   onRequestDeepAnalysis: (force?: boolean) => void;
+  onRetryAi:()=>void;
 }) {
+  const [backtestPage,setBacktestPage]=useState(1);
   const [backtestPhase, setBacktestPhase] = useState<"collapsed" | "expanding-latest" | "expanding-history" | "expanded" | "collapsing-history" | "collapsing-latest">("collapsed");
   const [backtestRevealedCount, setBacktestRevealedCount] = useState(0);
   const [activeBacktestFlipIndex, setActiveBacktestFlipIndex] = useState<number | null>(null);
@@ -2629,94 +2631,8 @@ function PredictionPanel({
     backtestFlipTimers.current.forEach((timer) => window.clearTimeout(timer));
   }, []);
 
-  function expandBacktestHistory() {
-    if (backtestPhase !== "collapsed") return;
-    const latestEntryCount = Math.min(3, backtest.sampleCount);
-    const historyEntryCount = Math.max(0, backtest.sampleCount - latestEntryCount);
-    if (latestEntryCount === 0) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setBacktestRevealedCount(latestEntryCount);
-      setBacktestPhase("expanded");
-      return;
-    }
-
-    function openHistoryEntries() {
-      if (historyEntryCount === 0) {
-        setBacktestPhase("expanded");
-        backtestFlipTimers.current = [];
-        return;
-      }
-
-      setBacktestPhase("expanding-history");
-      const completeTimer = window.setTimeout(() => {
-        setBacktestPhase("expanded");
-        backtestFlipTimers.current = [];
-      }, historyEntryCount * 95 + 135);
-      backtestFlipTimers.current.push(completeTimer);
-    }
-
-    function flipEntry(index: number) {
-      setActiveBacktestFlipIndex(index);
-      const revealTimer = window.setTimeout(() => setBacktestRevealedCount(index + 1), 85);
-      const nextTimer = window.setTimeout(() => {
-        if (index + 1 < latestEntryCount) {
-          flipEntry(index + 1);
-          return;
-        }
-        setActiveBacktestFlipIndex(null);
-        openHistoryEntries();
-      }, 180);
-      backtestFlipTimers.current.push(revealTimer, nextTimer);
-    }
-
-    backtestFlipTimers.current.forEach((timer) => window.clearTimeout(timer));
-    backtestFlipTimers.current = [];
-    setBacktestPhase("expanding-latest");
-    flipEntry(0);
-  }
-
-  function collapseBacktestHistory() {
-    if (backtestPhase !== "expanded") return;
-    const latestEntryCount = Math.min(3, backtest.sampleCount);
-    const historyEntryCount = Math.max(0, backtest.sampleCount - latestEntryCount);
-    backtestFlipTimers.current.forEach((timer) => window.clearTimeout(timer));
-    backtestFlipTimers.current = [];
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setActiveBacktestFlipIndex(null);
-      setBacktestRevealedCount(0);
-      setBacktestPhase("collapsed");
-      return;
-    }
-
-    function flipLatestEntryBack(index: number) {
-      if (index < 0) {
-        setActiveBacktestFlipIndex(null);
-        setBacktestPhase("collapsed");
-        backtestFlipTimers.current = [];
-        return;
-      }
-
-      setBacktestPhase("collapsing-latest");
-      setActiveBacktestFlipIndex(index);
-      const concealTimer = window.setTimeout(() => setBacktestRevealedCount(index), 65);
-      const nextTimer = window.setTimeout(() => flipLatestEntryBack(index - 1), 140);
-      backtestFlipTimers.current.push(concealTimer, nextTimer);
-    }
-
-    function closeHistoryEntries() {
-      setBacktestPhase("collapsing-history");
-      const completeTimer = window.setTimeout(() => {
-        flipLatestEntryBack(latestEntryCount - 1);
-      }, historyEntryCount * 48 + 105);
-      backtestFlipTimers.current.push(completeTimer);
-    }
-
-    if (historyEntryCount === 0) {
-      flipLatestEntryBack(latestEntryCount - 1);
-      return;
-    }
-    closeHistoryEntries();
-  }
+  function expandBacktestHistory() {setBacktestPage(1);setBacktestRevealedCount(3);setBacktestPhase("expanded");}
+  function collapseBacktestHistory() {setBacktestRevealedCount(0);setBacktestPhase("collapsed");}
 
   if (!prediction) {
     return <div className="panel muted-panel">等待预测数据...</div>;
@@ -2818,7 +2734,7 @@ function PredictionPanel({
             <div>
               <span>历史回测</span>
               <strong>{smartError === null ? "数据不足" : `误差 ${smartError.toFixed(1)}%`}</strong>
-              {improvement !== null && <small>改善 {signedPercent(improvement)}</small>}
+              {improvement !== null && <small>{improvement<0?"误差上升":"改善"} {Math.abs(improvement).toFixed(1)}%</small>}
             </div>
           </div></details>
         </div>
@@ -2864,7 +2780,7 @@ function PredictionPanel({
         ) : aiLoading ? (
           <p className="ai-loading-state"><i />正在恢复已保存的分析或检查最新数据...</p>
         ) : aiError ? (
-          <p className="coach-warning-list ai-error-state">{aiError}</p>
+          <div className="coach-warning-list ai-error-state"><p>智能分析暂不可用。原算法预测仍可查看。</p><p>{aiError}</p><button type="button" className="ghost-button" onClick={onRetryAi}>重试智能分析</button> <button type="button" className="ghost-button" onClick={()=>document.querySelector<HTMLButtonElement>(".profile-menu-trigger")?.click()}>检查设置</button></div>
         ) : deepLoading ? (
           <div className="deep-progress-card" role="status" aria-label={`${deepPhaseLabels[deepPhaseIndex]}，已等待 ${deepElapsedSeconds} 秒`}>
             <div className="deep-progress-orbit"><i /><span>AI</span></div>
@@ -2925,7 +2841,7 @@ function PredictionPanel({
         <summary><span>达标路线与模型依据</span><span className="c1-detail-hint">含历史回测</span></summary>
       <div className="prediction-roadmap">
         <div className="prediction-section-heading">
-          <h3>{prediction.targetDistanceKm >= 20 ? "半程马拉松达标路线" : `${prediction.targetDistanceKm.toFixed(1)} km 达标路线`}</h3>
+          <h3>{Math.abs(prediction.targetDistanceKm-21.0975)<.1 ? "半程马拉松达标路线" : Math.abs(prediction.targetDistanceKm-42.195)<.1 ? "全程马拉松达标路线" : `${prediction.targetDistanceKm.toFixed(1)} km 达标路线`}</h3>
           <span>从当前最长距离逐步建立目标完赛能力</span>
         </div>
         <div className="roadmap-line" aria-label={`当前最长 ${prediction.longestDistanceKm.toFixed(1)} km，目标 ${prediction.targetDistanceKm.toFixed(1)} km，覆盖 ${coveragePercent}%`}>
@@ -2982,7 +2898,7 @@ function PredictionPanel({
                 <div className="backtest-bars" aria-label={`原始 VDOT 误差 ${vdotError?.toFixed(1) ?? "-"}%，智能模型误差 ${smartError?.toFixed(1) ?? "-"}%`}>
                   <div><i style={{ height: `${Math.max(22, ((vdotError ?? 0) / errorScale) * 100)}%` }}>{vdotError?.toFixed(1)}%</i><span>原始 VDOT</span></div>
                   <div><i className="smart-bar" style={{ height: `${Math.max(22, ((smartError ?? 0) / errorScale) * 100)}%` }}>{smartError?.toFixed(1)}%</i><span>智能模型</span></div>
-                  <p>智能误差改善 <strong>{signedPercent(improvement)}</strong></p>
+                  <p>{improvement!==null && improvement<0?"误差上升":"误差改善"} <strong>{improvement===null?"—":Math.abs(improvement).toFixed(1)+"%"}</strong></p>
                 </div>
                 <div
                   id="prediction-backtest-history"
@@ -3010,7 +2926,7 @@ function PredictionPanel({
                     <>
                       <p className="backtest-history-intro">按日期倒序展示；每次预测只使用该日期之前的跑步和回测样本。</p>
                       <div id="prediction-backtest-history-list" className="backtest-history-list" aria-label="其余参与回测的数据">
-                        {historyBacktestEntries.map((entry, index) => (
+                        {historyBacktestEntries.slice((backtestPage-1)*5,backtestPage*5).map((entry, index) => (
                           <div
                             key={entry.runId}
                               className={`backtest-history-shutter${backtestPhase === "expanding-history" ? " is-opening" : backtestPhase === "collapsing-history" ? " is-closing" : ""}`}
@@ -3022,6 +2938,7 @@ function PredictionPanel({
                           </div>
                         ))}
                       </div>
+                      <div className="fitness-pagination"><button className="ghost-button" disabled={backtestPage===1} onClick={()=>setBacktestPage(p=>p-1)}>上一页</button><span>{backtestPage} / {Math.max(1,Math.ceil(historyBacktestEntries.length/5))}</span><button className="ghost-button" disabled={backtestPage>=Math.ceil(historyBacktestEntries.length/5)} onClick={()=>setBacktestPage(p=>p+1)}>下一页</button><button className="ghost-button" onClick={collapseBacktestHistory}>收起</button></div>
                     </>
                   ) : null}
                 </div>
@@ -3084,25 +3001,20 @@ function RunnerProfileMenu({
   const [keyMessage, setKeyMessage] = useState("");
   const [showKey, setShowKey] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const profileDialog = useRef<HTMLDialogElement>(null);
+  function closeProfile() {
+    if (busy || keyBusy || promptSaving) return;
+    setKeyDraft("");setShowKey(false);setKeyMessage("");setMessage("");
+    setDraft(runnerProfileDraft(profile));onDeepPromptChange(deepseekStatus.customPrompt);
+    setOpen(false);
+  }
 
   useEffect(() => {
     setDraft(runnerProfileDraft(profile));
   }, [profile]);
 
   useEffect(() => {
-    if (!open) return;
-    function closeOnOutsideClick(event: PointerEvent) {
-      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) setOpen(false);
-    }
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("pointerdown", closeOnOutsideClick);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutsideClick);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
+    if (open && profileDialog.current && !profileDialog.current.open) profileDialog.current.showModal();
   }, [open]);
 
   function setField<K extends keyof RunnerProfileDraft>(key: K, value: RunnerProfileDraft[K]) {
@@ -3114,6 +3026,10 @@ function RunnerProfileMenu({
     if (!profileLoaded) {
       setMessage("请先成功加载个人资料后再保存。");
       return;
+    }
+    const rawHeight = draft.heightCm.trim();
+    if (rawHeight && (!isCompleteDecimalInput(rawHeight) || Number(rawHeight)<100 || Number(rawHeight)>250)) {
+      setMessage("请输入 100–250 cm 的有效身高，或留空。");return;
     }
     setBusy(true);
     setMessage("");
@@ -3182,7 +3098,7 @@ function RunnerProfileMenu({
         aria-controls="runner-profile-popover"
         onClick={() => {
           setMessage("");
-          setOpen((current) => !current);
+          if(open) closeProfile(); else setOpen(true);
         }}
       >
         <span className="user-avatar" aria-hidden="true">{username.slice(0, 1).toUpperCase()}</span>
@@ -3190,7 +3106,8 @@ function RunnerProfileMenu({
         <span className="profile-menu-caret" aria-hidden="true" />
       </button>
       {open ? (
-        <div className="profile-popover" id="runner-profile-popover" role="dialog" aria-label="个人资料">
+        <dialog ref={profileDialog} className="profile-popover" id="runner-profile-popover" aria-label="个人资料" onCancel={e=>{e.preventDefault();closeProfile();}}>
+          <div className="fitness-modal-bar"><h2>个人资料与设置</h2><button type="button" className="ghost-button" onClick={closeProfile} disabled={busy||keyBusy||promptSaving}>关闭</button></div>
           <div className="profile-popover-heading">
             <p className="eyebrow">Runner Profile</p>
             <h2>个人资料</h2>
@@ -3274,7 +3191,7 @@ function RunnerProfileMenu({
             showSystemGuidance
           />
         </section>
-        </div>
+        </dialog>
       ) : null}
     </div>
   );
@@ -3377,7 +3294,6 @@ function VdotPage({ runs }: { runs: RunningRecord[] }) {
             <h2>跑力值</h2>
           </div>
         </div>
-        <nav className="c1-segments" aria-label="跑力值内容"><button type="button" aria-pressed={!showTable} onClick={()=> {setShowTable(false);setOpenPbKey(null);}}>总览</button><button type="button" aria-pressed={showTable} onClick={()=>setShowTable(true)}>成绩明细与配速表</button></nav>
         <div className="vdot-summary-grid">
           <div className="prediction-metric primary-metric">
             <span>当前 VDOT 范围</span>
@@ -3407,7 +3323,7 @@ function VdotPage({ runs }: { runs: RunningRecord[] }) {
                     </small>
                     <small>
                       {pb.sourceDate} · {history.length} 条历史成绩
-                    </small>
+                    </small><span className="fitness-chevron" aria-hidden="true"><ChevronRight size={15}/></span>
                   </button>
                   {isOpen && (
                     <div className="pb-history-drawer pb-history-drawer-open" data-pb-distance={pb.key}>
@@ -3465,7 +3381,7 @@ function VdotPage({ runs }: { runs: RunningRecord[] }) {
           </div>
         </div>
         <button type="button" className="ghost-button c1-flow-control" aria-expanded={showTable} aria-controls="vdot-complete-table" onClick={() => setShowTable(!showTable)}>
-          {showTable ? "收起配速表" : "查看配速表"}
+          {showTable ? "收起完整 VDOT 表" : "查看完整 VDOT 表"}
         </button>
         <div className="vdot-table-wrap" id="vdot-complete-table" hidden={!showTable}>{showTable && (
           <table className="vdot-table">
@@ -3709,7 +3625,6 @@ function RunForm({
       setRecognizedText(""); setImportReport(null); setImportPages([]); setImportConflicts([]);
       setMessage(editingRun ? "跑步记录已更新。" : "跑步记录已保存。");
       onSaved(savedRun);
-      onCancelEdit();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "保存失败。");
     } finally {
@@ -3776,7 +3691,7 @@ function RunForm({
     if (!selected.length) {setImportBusy(false);return;}
     setImportBusy(true);
     try {
-      const pages=await readWorkoutImages(selected, i=>setProgress(`正在识别第 ${i+1} / ${selected.length} 张`), ()=>requestId.current===token);
+      const pages=await readWorkoutImages(selected, i=>{if(requestId.current===token)setProgress(`正在识别第 ${i+1} / ${selected.length} 张`)}, ()=>requestId.current===token);
       if (requestId.current!==token) return;
       setImportPages(pages);
       setRecognizedText(pages.map(p=>`${p.name}\n${p.text||p.error||"未识别到文字"}`).join("\n\n"));
@@ -3803,11 +3718,7 @@ function RunForm({
           <h2 id="record-run" className="record-focus-target" tabIndex={-1}>{editingRun ? "编辑跑步记录" : "跑步记录"}</h2>
         </div>
         <div className="inline-actions">
-          {editingRun && (
-            <button type="button" className="ghost-button" onClick={onCancelEdit}>
-              取消编辑
-            </button>
-          )}
+          <button type="button" className="ghost-button" onClick={onCancelEdit} disabled={busy}>{editingRun?"取消编辑":"取消录入"}</button>
           <button type="button" className="ghost-button" onClick={addCompleteSplit}>
             + 分段
           </button>
@@ -3832,6 +3743,7 @@ function RunForm({
             </label>
           </div>
           {progress && <div role="status">{progress}</div>}
+          {importBusy && <button type="button" className="ghost-button" onClick={()=>{void importScreenshots([]);setMessage("已取消本批识别，表单原有内容已保留。");}}>取消本批识别</button>}
           {importReport && <div className="screenshot-report" role="status">
             <strong>{importReport.blocked ? "先核对是否同一次跑步" : importReport.needsDistance ? "还需要本次总距离" :
               importConflicts.length ? `有 ${importConflicts.length} 个数字需要确认` :
@@ -3856,7 +3768,7 @@ function RunForm({
             <label className="screenshot-attach"><input type="checkbox" checked={attachImages} onChange={e=>setAttachImages(e.target.checked)} />保存记录时附上原图</label>)}
           {!!files.length && !importBusy && <div className="screenshot-tools">
             {importPages.length>0 && <button type="button" className="ghost-button small-button" onClick={()=>applyRecognition(importPages)}>重新核对</button>}
-            <button type="button" className="ghost-button small-button" onClick={()=>void importScreenshots([])}>移除所选截图</button>
+            <button type="button" className="ghost-button small-button" onClick={()=>{if(window.confirm("移除截图附件及识别核对信息？当前表单的数字与手填内容保留，请再次检查后保存。")){void importScreenshots([]);setMessage("截图已移除，已填写数字仍保留，请核对。");}}}>移除截图附件（保留数字）</button>
           </div>}
         </section>
 
@@ -4075,13 +3987,17 @@ function ShoeLibrary({
   const [shoeEditorOpen, setShoeEditorOpen] = useState(false);
   const [expandedShoe,setExpandedShoe]=useState<string|null>(null);
   const shoeNameInput = useRef<HTMLInputElement>(null);
+  const shoeFileInput = useRef<HTMLInputElement>(null);
+  const shoeReturnFocus = useRef<HTMLElement|null>(null);
+  const shoeReturnScroll=useRef(0);
   const shoeToggle = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (shoeEditorOpen) shoeNameInput.current?.focus();
   }, [shoeEditorOpen, editingShoe]);
   function closeShoeEditor() {
     setShoeEditorOpen(false);
-    requestAnimationFrame(() => shoeToggle.current?.focus({ preventScroll: true }));
+    setPhoto(null);if(shoeFileInput.current)shoeFileInput.current.value="";
+    requestAnimationFrame(() => { (shoeReturnFocus.current??shoeToggle.current)?.focus({preventScroll:true});window.scrollTo({top:shoeReturnScroll.current});});
   }
   const [deletingShoeId, setDeletingShoeId] = useState<string | null>(null);
   const [deleteFailure, setDeleteFailure] = useState<{ shoe: RunningShoe; message: string } | null>(null);
@@ -4101,7 +4017,7 @@ function ShoeLibrary({
   useEffect(() => {
     if (!editingShoe) return;
     setName(editingShoe.name);
-    setPhoto(null);
+    setPhoto(null);if(shoeFileInput.current)shoeFileInput.current.value="";
     setMessage("");
   }, [editingShoe]);
 
@@ -4169,7 +4085,7 @@ function ShoeLibrary({
       onSaved(savedShoe);
       closeShoeEditor();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "保存跑鞋失败。");
+      setMessage(error instanceof Error && /quota/i.test(error.message) ? "存储空间不足，跑鞋未保存。" : error instanceof Error ? error.message : "保存跑鞋失败。");
     } finally {
       setBusy(false);
     }
@@ -4193,9 +4109,9 @@ function ShoeLibrary({
     try {
       await api.deleteShoe(shoe.id);
       onDeleted(shoe.id);
-      if (editingShoe?.id === shoe.id) cancelEdit();
+      if (editingShoe?.id === shoe.id) cancelEdit();setMessage("跑鞋已删除，关联跑步记录保留。");
     } catch (error) {
-      setDeleteFailure({ shoe, message: error instanceof Error ? error.message : "请稍后重试。" });
+      setDeleteFailure({ shoe, message: "删除未完成，请重试或检查存储空间及网络。" });
       await onReload();
     } finally {
       setDeletingShoeId(null);
@@ -4213,19 +4129,19 @@ function ShoeLibrary({
           <div className="shoe-library-actions">
             <span className="shoe-count">{shoes.length} 双跑鞋</span>
             <button ref={shoeToggle} type="button" className="ghost-button" aria-expanded={shoeEditorOpen} aria-controls="shoe-editor" disabled={busy} onClick={() => {
-              if (shoeEditorOpen) { if (editingShoe) cancelEdit(); else closeShoeEditor(); }
-              else { setEditingShoe(null); setMessage(""); setShoeEditorOpen(true); }
+              if (shoeEditorOpen) { cancelEdit(); }
+              else {shoeReturnFocus.current=shoeToggle.current;shoeReturnScroll.current=window.scrollY;setName("");setPhoto(null); setEditingShoe(null); setMessage(""); setShoeEditorOpen(true); }
             }}>{shoeEditorOpen ? (editingShoe ? "取消编辑" : "收起") : "添加跑鞋"}</button>
           </div>
         </div>
-        <form id="shoe-editor" className="shoe-form" onSubmit={submit} hidden={!shoeEditorOpen}>
+        {shoeEditorOpen&&<form id="shoe-editor" className="shoe-form" onSubmit={submit}>
           <label>
             跑鞋名称
             <input ref={shoeNameInput} value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 Nike Pegasus 41" />
           </label>
           <label>
             跑鞋照片
-            <input type="file" accept="image/*" onChange={(event) => setPhoto(event.target.files?.[0] ?? null)} />
+            <input ref={shoeFileInput} type="file" accept="image/*" onChange={(event) => setPhoto(event.target.files?.[0] ?? null)} />
           </label>
           {(photoPreview || (editingShoe && shoePhotoSrc(editingShoe))) && (
             <img className="shoe-preview" src={photoPreview || shoePhotoSrc(editingShoe!)} alt="跑鞋照片预览" />
@@ -4233,7 +4149,7 @@ function ShoeLibrary({
           <button className="primary-button" disabled={busy}>
             {busy ? "保存中..." : editingShoe ? "保存修改" : "添加跑鞋"}
           </button>
-        </form>
+        </form>}
         {message && <p className="form-message" role="status">{message}</p>}
       </section>
 
@@ -4252,11 +4168,11 @@ function ShoeLibrary({
           const imageSrc = shoePhotoSrc(shoe);
           return (
             <article className="shoe-card" key={shoe.id}>
+              <button className="c1-shoe-detail-button" type="button" aria-expanded={expandedShoe===shoe.id} onClick={()=>setExpandedShoe(prev=>prev===shoe.id?null:shoe.id)}>
               <div className="shoe-photo">
                 {imageSrc ? <img src={imageSrc} alt={shoe.name} /> : <span>{shoe.name.slice(0, 2).toUpperCase()}</span>}
               </div>
               <div className="shoe-card-body">
-                <button className="c1-shoe-detail-button" type="button" aria-expanded={expandedShoe===shoe.id} onClick={()=>setExpandedShoe(prev=>prev===shoe.id?null:shoe.id)}>
                 <div className="shoe-card-heading">
                   <div>
                     <p className="eyebrow">Running Shoe</p>
@@ -4268,8 +4184,8 @@ function ShoeLibrary({
                     <span>累计跑量</span>
                     <strong>{formatKm(usedKm)} km</strong>
                   </div>
-                </div><ChevronRight size={20}/></button>
-                <div className="c1-shoe-expanded" hidden={expandedShoe!==shoe.id}><div className="shoe-performance-strip">
+                </div></div><span className="fitness-chevron"><ChevronRight size={15}/></span></button>
+                <div className="c1-shoe-expanded" hidden={expandedShoe!==shoe.id}><p className="fitness-full-shoe-name">{shoe.name}</p><div className="shoe-performance-strip">
                   <div className="shoe-run-count">
                     <span>关联跑步</span>
                     <strong>{runCount} 次</strong>
@@ -4279,18 +4195,14 @@ function ShoeLibrary({
                     <strong>{lastRunDate}</strong>
                   </div>
                 </div>
-                <div className="shoe-mileage-line" aria-hidden="true">
-                  <span className={usedKm > 0 ? "has-mileage" : ""} />
-                </div>
                 <div className="shoe-actions">
-                  <button type="button" className="ghost-button small-button" onClick={() => { setEditingShoe(shoe); setShoeEditorOpen(true); }}>
+                  <button type="button" className="ghost-button small-button" onClick={e => {shoeReturnFocus.current=e.currentTarget;shoeReturnScroll.current=window.scrollY;setEditingShoe(shoe);setShoeEditorOpen(true);}}>
                     编辑
                   </button>
                   <button type="button" className="ghost-button small-button danger-button" disabled={Boolean(deletingShoeId)} onClick={() => void removeShoe(shoe)}>
                     {deletingShoeId === shoe.id ? "删除中..." : "删除"}
                   </button>
                 </div></div>
-              </div>
             </article>
           );
         })}
@@ -4427,15 +4339,18 @@ function RecordOverview({
   );
 }
 
-function WeeklyHistory({runs,weights,onRun,onWeight,onAdd,onAddWeight}:{
+function WeeklyHistory({selectedRun,onSelectRun,runs,weights,onRun,onWeight,onAdd,onAddWeight}:{
+ selectedRun:string|null;onSelectRun:(id:string|null)=>void;
  runs:RunningRecord[]; weights:WeightRecord[]; onRun:(r:RunningRecord)=>void; onWeight:(w:WeightRecord)=>void; onAdd:(ocr:boolean)=>void; onAddWeight:()=>void
 }) {
  const [offset,setOffset]=useState(0);
  const [filter,setFilter]=useState<"all"|"run"|"weight">("all");
  const [day,setDay]=useState<string|null>(null);
+ const [selectedWeight,setSelectedWeight]=useState<string|null>(null);
  const today=calendarDateFromDateTime(new Date().toISOString());
  const week=buildWeekSummary([],shiftDate(today,offset*7));
  const start=week.days[0].date,end=week.days[6].date;
+ useEffect(()=>{if(!selectedRun)return;const run=runs.find(r=>r.id===selectedRun);if(!run)return;const d=runLocalDate(run); const delta=Math.floor((Date.parse(d)-Date.parse(today))/604800000);const selectedWeek=buildWeekSummary([],d).days[0].date;const currentWeek=buildWeekSummary([],today).days[0].date;const weekOffset=Math.round((Date.parse(selectedWeek)-Date.parse(currentWeek))/604800000);if(d<start||d>end||filter==="weight"||(day&&day!==d)){setOffset(Math.min(0,weekOffset));setDay(null);setFilter("all");}},[selectedRun]);
  const dates=week.days.map(d=>d.date).filter(d=>!day||d===day).reverse();
  const short=(d:string)=>d.slice(5).replace("-",".");
  const count=dates.reduce((n,d)=>n+(filter!=="weight"?runs.filter(r=>runLocalDate(r)===d).length:0)+(filter!=="run"?weights.filter(w=>w.date===d).length:0),0);
@@ -4444,7 +4359,7 @@ function WeeklyHistory({runs,weights,onRun,onWeight,onAdd,onAddWeight}:{
  <nav className="c1-segments" aria-label="记录类型">{([["all","全部"],["run","跑步"],["weight","体重"]] as const).map(([k,label])=><button type="button" key={k} aria-pressed={filter===k} onClick={()=>setFilter(k)}>{label}</button>)}</nav>
  <div className="c1-period c1-record-period"><button type="button" aria-label="上一周" onClick={()=>move(-1)}><ChevronLeft/></button><button type="button" className="c1-date" onClick={()=>setDay(null)} aria-label="查看整周">{short(start)} – {short(end)}</button><button type="button" aria-label="下一周" onClick={()=>move(1)} disabled={!offset}><ChevronRight/></button></div>
  <div className="c1-weekstrip" aria-label="筛选日期">{week.days.map((d,i)=><button type="button" key={d.date} className={d.date===today?"today":""} aria-pressed={d.date===day} onClick={()=>setDay(prev=>prev===d.date?null:d.date)}><span>周{"一二三四五六日"[i]}</span><b>{Number(d.date.slice(-2))}</b></button>)}</div>
- <div className="c1-week-records">{dates.map(d=>{const rr=filter==="weight"?[]:runs.filter(r=>runLocalDate(r)===d);const ww=filter==="run"?[]:weights.filter(w=>w.date===d);return rr.length+ww.length===0?null:<section key={d}><h3>{short(d)} <small>周{"一二三四五六日"[week.days.findIndex(x=>x.date===d)]}</small></h3>{rr.map(r=><button type="button" className="c1-record-row run" key={r.id} onClick={()=>onRun(r)}><Activity size={29}/><span><b>跑步</b><small>{r.distanceKm.toFixed(1)} km · {formatDuration(r.durationSec)} · {formatPace(r.avgPaceSecPerKm)}/km</small></span><ChevronRight size={19}/></button>)}{ww.map(w=><button type="button" className="c1-record-row weight" key={w.date} onClick={()=>onWeight(w)}><Scale size={28}/><span><b>体重</b><small>{w.weightKg.toFixed(1)} kg</small></span><ChevronRight size={19}/></button>)}</section>})}{!count&&<p className="c1-empty">所选日期没有记录</p>}</div>
+ <div className="c1-week-records">{dates.map(d=>{const rr=filter==="weight"?[]:runs.filter(r=>runLocalDate(r)===d);const ww=filter==="run"?[]:weights.filter(w=>w.date===d);return rr.length+ww.length===0?null:<section key={d}><h3>{short(d)} <small>周{"一二三四五六日"[week.days.findIndex(x=>x.date===d)]}</small></h3>{rr.map(r=><Fragment key={r.id}><button type="button" className="c1-record-row run" key={r.id} onClick={()=>onSelectRun(selectedRun===r.id?null:r.id)} aria-expanded={selectedRun===r.id}><Activity size={29}/><span><b>跑步</b><small>{r.distanceKm.toFixed(1)} km · {formatDuration(r.durationSec)} · {formatPace(r.avgPaceSecPerKm)}/km</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedRun===r.id && <div className="fitness-record-detail"><span>平均心率 <b>{r.avgHeartRateBpm} bpm</b></span><span>平均步频 <b>{r.avgCadenceSpm} spm</b></span><span>平均功率 <b>{r.avgPowerW} W</b></span><span>气温 <b>{r.weather?.temperatureC??"—"} °C</b></span><button className="ghost-button" type="button" onClick={()=>onRun(r)}>编辑记录</button></div>}</Fragment>)}{ww.map(w=><Fragment key={w.date}><button type="button" className="c1-record-row weight" key={w.date} onClick={()=>setSelectedWeight(selectedWeight===w.date?null:w.date)} aria-expanded={selectedWeight===w.date}><Scale size={28}/><span><b>体重</b><small>{w.weightKg.toFixed(1)} kg</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedWeight===w.date&&<div className="fitness-record-detail"><button type="button" className="ghost-button" onClick={()=>onWeight(w)}>编辑体重</button></div>}</Fragment>)}</section>})}{!count&&<p className="c1-empty">所选日期没有记录</p>}</div>
  <div className="c1-capture"><button type="button" onClick={()=>onAdd(true)}><Images/><span><b>截图识别录入</b><small>多张截图一次导入</small></span><ChevronRight size={16}/></button><button type="button" onClick={()=>onAdd(false)}><Pencil/><b>手动录入</b><ChevronRight size={16}/></button></div>
  <button type="button" className="c1-inline-link" onClick={onAddWeight}><Scale size={16}/> 记体重</button>
  </section>
@@ -4658,6 +4573,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
   });
   const [appliedTargetDateInput, setAppliedTargetDateInput] = useState(targetDateInput);
   const [targetError, setTargetError] = useState("");
+  const [aiRetry,setAiRetry]=useState(0);
   const [targetSaving, setTargetSaving] = useState(false);
   const targetSaveVersion = useRef(0);
   const targetSavePending = useRef(false);
@@ -4681,6 +4597,8 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
   type RecordPane = "record-history" | "record-run" | "record-weight" | "record-overview";
   const [recordPane, setRecordPane] = useState<RecordPane>("record-history");
   const [recordsVisited, setRecordsVisited] = useState(false);
+  const historyScroll = useRef(0);
+  const [historySelected,setHistorySelected]=useState<string|null>(null);
   const [recordFocus, setRecordFocus] = useState<{ id: RecordPane; screenshot: boolean } | null>(null);
 
   function switchView(view: AppView) {
@@ -4693,7 +4611,12 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     requestAnimationFrame(() => window.scrollTo({ top: 0 }));
   }
 
+  function returnToHistory() {
+    setRecordFocus(null);setRecordPane("record-history");
+    requestAnimationFrame(()=>window.scrollTo({top:historyScroll.current}));
+  }
   function goToRecord(id: RecordPane, screenshot = false) {
+    if(activeView==="records" && recordPane==="record-history")historyScroll.current=window.scrollY;
     setRecordsVisited(true);
     setActiveView("records");
     setRecordPane(id);
@@ -4862,7 +4785,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     return () => {
       if (version === aiRequestVersion.current) aiRequestVersion.current += 1;
     };
-  }, [aiContext]);
+  }, [aiContext,aiRetry]);
 
   useEffect(() => {
     if (!pendingDeepRequest) return;
@@ -4967,6 +4890,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
 
   function saveRunAndShow(run: RunningRecord) {
     upsertRun(run);
+    setEditingRun(null);
     setRecordPane("record-history");
     setSavedRun(run);
   }
@@ -5026,6 +4950,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     const nextMode = predictionMode;
     const nextFinishSec = nextMode === "finish-date" ? parseDuration(targetFinishInput) : null;
     const nextDate = nextMode === "date-finish" ? targetDateInput : null;
+    if(nextMode==="finish-date"&&(!nextFinishSec||!Number.isFinite(nextFinishSec)||nextFinishSec<=0)){setTargetError("请输入有效的目标完赛用时，例如 2:00:00。");return;}
     if (nextMode === "date-finish" && (typeof nextDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(nextDate))) {
       setTargetError("请选择有效的目标日期。");
       return;
@@ -5061,6 +4986,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     setAppliedPredictionMode(predictionMode);
     setAppliedTargetFinishInput(targetFinishInput);
     setAppliedTargetDateInput(targetDateInput);
+    const panel=document.getElementById("c1-target-editor") as HTMLDetailsElement|null;if(panel)panel.open=false;
   }
 
   async function deleteRunRecord(run: RunningRecord) {
@@ -5235,7 +5161,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
             ready={loadedResources.runs === true}
             failed={Boolean(loadErrors.runs)}
             onAdd={() => { setEditingRun(null); setSavedRun(null); goToRecord("record-run"); }}
-            onHistory={() => goToRecord("record-history")}
+            onHistory={(run)=>{setHistorySelected(run.id);goToRecord("record-history");}}
           />
           <details className="c1-more"><summary>累计数据与训练趋势</summary>
           <section className="summary-grid" aria-label="累计数据概览">
@@ -5290,7 +5216,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               </div>
             </div>
             <nav className="c1-segments c1-race-tabs" aria-label="选择预测距离">{([[5,"5 km"],[10,"10 km"],[21.0975,"半马"],[42.195,"全马"]] as const).map(([d,label])=><button key={d} type="button" aria-pressed={Math.abs(targetDistance-d)<.01} onClick={()=>{setTargetDistanceInput(String(d));const panel=document.getElementById("c1-target-editor") as HTMLDetailsElement|null;if(panel){panel.open=true;panel.querySelector("input")?.focus();}}}>{label}</button>)}</nav>
-            <details id="c1-target-editor" className="c1-disclosure">
+            <details id="c1-target-editor" className="c1-disclosure" onToggle={e=>{if(!e.currentTarget.open&&!targetSaving){setTargetDistanceInput(String(targetDistance));setPredictionMode(appliedPredictionMode);setTargetFinishInput(appliedTargetFinishInput);setTargetDateInput(appliedTargetDateInput);setTargetError("");}}}>
               <summary><span>预测目标 · {targetDistance} km</span><span className="c1-detail-hint">调整目标</span></summary>
               <form className="target-controls" onSubmit={applyPredictionTarget}>
               <label className="target-input">
@@ -5319,7 +5245,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               )}
               <div className="target-apply">
                 <button type="submit" className="primary-button small-primary" disabled={targetSaving}>{targetSaving ? "保存中..." : "更新预测"}</button>
-                {targetIsDirty && <span>未应用</span>}
+                {targetIsDirty && <span>未应用 · 仍显示已保存目标</span>}<button className="ghost-button" type="button" disabled={targetSaving} onClick={()=>{setTargetDistanceInput(String(targetDistance));setPredictionMode(appliedPredictionMode);setTargetFinishInput(appliedTargetFinishInput);setTargetDateInput(appliedTargetDateInput);setTargetError("");const panel=document.getElementById("c1-target-editor") as HTMLDetailsElement|null;if(panel)panel.open=false;}}>取消调整</button>
               </div>
               {targetError && <p className="target-error">{targetError}</p>}
               </form>
@@ -5348,15 +5274,15 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               setPromptError("");
             }}
             onSaveDeepPrompt={saveDeepPrompt}
-            onRequestDeepAnalysis={requestDeepAnalysis}
+            onRequestDeepAnalysis={requestDeepAnalysis} onRetryAi={()=>setAiRetry(n=>n+1)}
           />}
         </section>
       )}
 
       {(recordsVisited || activeView === "records") && (
         <section className="records-page" hidden={activeView !== "records"}>
-          <header className="c1-header c1-inner-header"><h1>运动记录</h1><button type="button" className="c1-add" onClick={() => {setSavedRun(null);setEditingRun(null);goToRecord("record-run");}}><Plus size={18}/>记一次</button></header>
-          {recordPane !== "record-history" && <nav className="record-quick-links c1-record-tabs" aria-label="记录工具">
+          <header className="c1-header c1-inner-header"><h1>运动记录</h1>{recordPane==="record-history" && <button type="button" className="c1-add" onClick={() => {setSavedRun(null);setEditingRun(null);goToRecord("record-run");}}><Plus size={18}/>记一次</button>}</header>
+          {recordPane !== "record-history" && <p className="fitness-subtext">返回历史或切换录入方式将放弃未保存的当前录入。</p>}{recordPane !== "record-history" && <nav className="record-quick-links c1-record-tabs" aria-label="记录工具">
             {([["record-history","历史记录"],["record-run","记跑步"],["record-weight","记体重"],["record-overview","概览"]] as const).map(([id,label]) => (
               <button key={id} type="button" data-record-pane={id} aria-pressed={recordPane === id} onClick={() => goToRecord(id)}>{label}</button>
             ))}
@@ -5371,13 +5297,13 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
             </section>
           )}
           <div className="c1-record-pane" hidden={recordPane !== "record-run"}>
-            <RunForm runs={runs} shoes={shoes} editingRun={editingRun} onCancelEdit={() => setEditingRun(null)} onSaved={saveRunAndShow} />
+            {activeView==="records" && recordPane === "record-run" && <RunForm runs={runs} shoes={shoes} editingRun={editingRun} onCancelEdit={()=>{setEditingRun(null);returnToHistory();}} onSaved={saveRunAndShow} />}
           </div>
           <div className="c1-record-pane" hidden={recordPane !== "record-weight"}>
               <WeightForm
                 weights={weights}
                 editingWeight={editingWeight}
-                onCancelEdit={() => setEditingWeight(null)}
+                onCancelEdit={() => {setEditingWeight(null);returnToHistory();}}
                 onSaved={upsertWeight}
                 onSaveError={setWeightSaveError}
                 onReload={async () => {
@@ -5391,7 +5317,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
             <RecordOverview runs={runs} weights={weights} shoes={shoes} loading={loading} loaded={loadedResources} />
           </div>
           <div className="c1-record-pane" hidden={recordPane !== "record-history"}>
-          <WeeklyHistory runs={runs} weights={weights} onRun={run => {setSavedRun(null);setEditingRun(run);goToRecord("record-run");}} onWeight={weight=>{setWeightSaveError("");setEditingWeight(weight);goToRecord("record-weight");}} onAdd={ocr => {setSavedRun(null);setEditingRun(null);goToRecord("record-run",ocr);}} onAddWeight={()=>{setEditingWeight(null);goToRecord("record-weight");}} />
+          <WeeklyHistory selectedRun={historySelected} onSelectRun={setHistorySelected} runs={runs} weights={weights} onRun={run => {setSavedRun(null);setEditingRun(run);goToRecord("record-run");}} onWeight={weight=>{setWeightSaveError("");setEditingWeight(weight);goToRecord("record-weight");}} onAdd={ocr => {setSavedRun(null);setEditingRun(null);goToRecord("record-run",ocr);}} onAddWeight={()=>{setEditingWeight(null);goToRecord("record-weight");}} />
           <details className="c1-disclosure c1-history-manager"><summary>按月管理历史记录及删除</summary>
           <HistoryManager
             runs={runs}
