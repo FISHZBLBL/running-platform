@@ -1,3 +1,5 @@
+import {TrackHome} from "./TrackHome";
+import {House,NotebookText,ChartNoAxesColumnIncreasing,Lightbulb,Footprints} from "lucide-react";
 import type * as echarts from "echarts";
 import { Component, Fragment, createContext, useContext, type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "./api";
@@ -13,7 +15,7 @@ import {
 } from "./ocr";
 import { buildHeartRateBaseline, type HeartRateBaseline } from "@shared/physiology";
 import { buildPrediction, buildPredictionBacktest } from "@shared/predictions";
-import { buildWeekSummary, calendarDateFromDateTime, findLikelyDuplicate, resolveRunTime, runInputMinute, runLocalDate, runLocalMonth } from "@shared/runDates";
+import { calendarDateFromDateTime, findLikelyDuplicate, resolveRunTime, runInputMinute, runLocalDate, runLocalMonth } from "@shared/runDates";
 import { normalizeTailDurationInput } from "@shared/timeInputs";
 import { TRAINING_PLAN_SYSTEM_GUIDANCE } from "@shared/aiPrompts";
 import type {
@@ -2402,75 +2404,6 @@ function TrainingTrends({ runs, weights }: { runs: RunningRecord[]; weights: Wei
   );
 }
 
-function TrainingOverview({ runs, ready, failed, onAdd, onHistory }: {
-  runs: RunningRecord[];
-  ready: boolean;
-  failed: boolean;
-  onAdd: () => void;
-  onHistory: () => void;
-}) {
-  const today = () => calendarDateFromDateTime(new Date().toISOString());
-  const [todayKey, setTodayKey] = useState(today);
-  useEffect(() => {
-    const update = () => setTodayKey(today());
-    document.addEventListener("visibilitychange", update);
-    const timeout = window.setInterval(update, 60_000);
-    return () => {
-      document.removeEventListener("visibilitychange", update);
-      window.clearInterval(timeout);
-    };
-  }, []);
-  const week = useMemo(() => buildWeekSummary(runs, todayKey), [runs, todayKey]);
-  const latest = runs[0];
-  const maxDistance = Math.max(1, ...week.days.map((day) => day.distanceKm));
-  const weekdayLabels = ["一", "二", "三", "四", "五", "六", "日"];
-  const waiting = failed ? "记录未加载" : "正在加载…";
-  return (
-    <div className="training-overview" aria-label="跑步概览">
-      <section className="training-week-card" aria-labelledby="training-week-title">
-        <div className="training-week-header">
-          <div>
-            <p className="training-tag">训练总览</p>
-            <h2 id="training-week-title">本周跑量</h2>
-            <p className="training-date"><time dateTime={week.days[0].date}>{week.days[0].date.slice(5).replace("-", "/")}</time> 至 <time dateTime={week.days[6].date}>{week.days[6].date.slice(5).replace("-", "/")}</time> · 北京时间</p>
-          </div>
-          <button type="button" className="primary-button training-add" onClick={onAdd}>
-            <span aria-hidden="true">＋</span> 记跑步
-          </button>
-        </div>
-        <div className="training-week-body">
-          <div className="training-total">
-            {ready ? <><strong>{week.distanceKm.toFixed(1)} <small>km</small></strong><p>{week.runCount} 次跑步{week.runCount > 0 ? ` · 最长 ${week.longestDistanceKm.toFixed(1)} km` : ""}</p></> : <p>{waiting}</p>}
-          </div>
-          {ready && <ol className="training-week-bars" aria-label="周一至周日的每日里程">
-            {week.days.map((day, index) => (
-              <li key={day.date} aria-label={`周${weekdayLabels[index]}，${day.distanceKm.toFixed(1)} 公里`}>
-                <span className="training-bar-track" aria-hidden="true"><i style={{ height: day.distanceKm === 0 ? "3px" : `max(3px, ${day.distanceKm / maxDistance * 100}%)` }} /></span>
-                <span aria-hidden="true">{weekdayLabels[index]}</span>
-              </li>
-            ))}
-          </ol>}
-        </div>
-      </section>
-      <section className="training-recent-card" aria-labelledby="training-recent-title">
-        <div className="training-recent-header">
-          <div><p className="training-tag">最近活动</p><h2 id="training-recent-title">最近一次跑步</h2></div>
-          {latest && <button type="button" className="ghost-button training-history" onClick={onHistory}>看历史 <span aria-hidden="true">›</span></button>}
-        </div>
-        {latest ? (
-          <><time dateTime={runLocalDate(latest)} className="training-date">{runLocalDate(latest)}</time>
-            <dl className="training-recent-metrics">
-              <div><dt>距离</dt><dd>{latest.distanceKm.toFixed(2)} <small>km</small></dd></div>
-              <div><dt>配速</dt><dd>{formatPace(latest.avgPaceSecPerKm)} <small>/km</small></dd></div>
-              <div><dt>用时</dt><dd>{formatDuration(latest.durationSec)}</dd></div>
-            </dl>
-          </>
-        ) : <p className="training-date">{ready ? "还没有跑步记录，跑完就能记下来。" : waiting}</p>}
-      </section>
-    </div>
-  );
-}
-
 function clarifyAiText(value: string): string {
   return value.replace(/PA\s*数据/gi, "跑步表现分析数据");
 }
@@ -3237,6 +3170,7 @@ function RunnerProfileMenu({
       <button
         type="button"
         className="profile-menu-trigger"
+        aria-label={username+" 的个人资料与设置"}
         aria-expanded={open}
         aria-controls="runner-profile-popover"
         onClick={() => {
@@ -5085,7 +5019,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
   }
 
   return (
-    <main className="app-shell">
+    <main className={activeView === "home" ? "app-shell c1-home-shell" : "app-shell"}>
       <header className="topbar">
         <div className="topbar-main">
           <div className="brand-lockup">
@@ -5103,6 +5037,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               onClick={() => switchView("home")}
               aria-current={activeView === "home" ? "page" : undefined}
             >
+              {activeView === "home" && <House aria-hidden="true"/>}
               主页
             </button>
             <button
@@ -5111,6 +5046,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               onClick={() => switchView("records")}
               aria-current={activeView === "records" ? "page" : undefined}
             >
+              {activeView === "home" && <NotebookText aria-hidden="true"/>}
               记录
             </button>
             <button
@@ -5119,6 +5055,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               onClick={() => switchView("vdot")}
               aria-current={activeView === "vdot" ? "page" : undefined}
             >
+              {activeView === "home" && <ChartNoAxesColumnIncreasing aria-hidden="true"/>}
               跑力值
             </button>
             <button
@@ -5127,6 +5064,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               onClick={() => switchView("prediction")}
               aria-current={activeView === "prediction" ? "page" : undefined}
             >
+              {activeView === "home" && <Lightbulb aria-hidden="true"/>}
               预测建议
             </button>
             <button
@@ -5135,6 +5073,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               onClick={() => switchView("shoes")}
               aria-current={activeView === "shoes" ? "page" : undefined}
             >
+              {activeView === "home" && <Footprints aria-hidden="true"/>}
               鞋库
             </button>
           </nav>
@@ -5209,13 +5148,14 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
 
       {activeView === "home" && (
         <section className="home-dashboard">
-          <TrainingOverview
+          <TrackHome username={user.username}
             runs={runs}
             ready={loadedResources.runs === true}
             failed={Boolean(loadErrors.runs)}
             onAdd={() => { setEditingRun(null); setSavedRun(null); goToRecord("record-run"); }}
             onHistory={() => goToRecord("record-history")}
           />
+          <details className="c1-more"><summary>累计数据与训练趋势</summary>
           <section className="summary-grid" aria-label="累计数据概览">
             <div className="metric-card">
               <span>累计距离</span>
@@ -5254,7 +5194,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               {trendOpen && (runs.length > 0 || weights.length > 0) && <TrainingTrends runs={runs} weights={weights} />}
             </div>
             {runs.length === 0 && weights.length === 0 && loadedResources.runs && loadedResources.weights && <p className="training-date">保存记录后可查看趋势。</p>}
-          </section>
+          </section></details>
         </section>
       )}
 

@@ -1,0 +1,3 @@
+import {describe,it,expect} from 'vitest';
+import {meters,lapLabel,shiftDate,stadiumPoint} from '../src/trackMath';
+describe('recorded distance to equivalent track laps',()=>{it('handles fractional laps, numerical noise and empty runs',()=>{expect(lapLabel(meters(24))).toBe('60');expect(lapLabel(meters(.1+.2))).toBe('0.75');expect(meters(NaN)).toBe(0);expect(meters(-1)).toBe(0);});it('crosses the finish at each exact 400m and follows a continuous stadium',()=>{expect(stadiumPoint(0)).toEqual(stadiumPoint(1));for(let i=0;i<100;i++){const a=stadiumPoint(i/100),b=stadiumPoint((i+1)/100);expect(Math.hypot(a[0]-b[0],a[1]-b[1])).toBeLessThan(12);}});it('uses calendar days when crossing month and year',()=>{expect(shiftDate('2027-01-02',-7)).toBe('2026-12-26');});});
