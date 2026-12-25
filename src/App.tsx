@@ -1,12 +1,12 @@
 import type * as echarts from "echarts";
 import { Component, Fragment, createContext, useContext, type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "./api";
+import { buildImportBatch, classifyPage } from "./ocrBatch";
+import "./screenshot-import.css";
 import { classifyGestureDirection, nearestPixelIndex, type GestureDirection } from "./chartInteraction";
 import {
   buildOverviewMetricSupplement,
   extractRunDraftFromText as extractRunDraftFromOcrText,
-  extractSplitsFromText as extractSplitsFromOcrText,
-  getRunOcrWarnings,
   type SplitDraft,
   type SplitMetricField,
   type SplitOcrResult
@@ -877,97 +877,87 @@ async function createOverviewMetricCanvases(file: File, text: string): Promise<H
   return canvases;
 }
 
-async function detectTextFromImages(files: File[], includeEffortRegion = false, includeSplitEnhancement = false): Promise<string> {
-  const texts: string[] = [];
-  const priorityTexts: string[] = [];
+type ScreenshotPage = {
+  name: string; text: string; splitText?: string; overviewText?: string; error?: string;
+};
 
-  if (window.TextDetector) {
-    const detector = new window.TextDetector();
-    for (const file of files) {
-      const bitmap = await createImageBitmap(file);
-      const results = await detector.detect(bitmap);
-      const fullText = results.map((result) => result.rawValue ?? "").filter(Boolean).join("\n");
-      if (fullText) texts.push(fullText);
-      if (includeEffortRegion) {
-        const canvases = await createOverviewMetricCanvases(file, fullText);
-        for (const canvas of canvases) {
-          const metricResults = await detector.detect(canvas);
-          const metricText = metricResults.map((result) => result.rawValue ?? "").filter(Boolean).join("\n");
-          const supplement = buildOverviewMetricSupplement(fullText, metricText);
-          if (supplement) priorityTexts.push(supplement);
-        }
-      }
-      if (includeSplitEnhancement) {
-        const enhancedCanvas = await createSplitOcrCanvas(file);
-        const enhancedResults = await detector.detect(enhancedCanvas);
-        const enhancedText = enhancedResults.map((result) => result.rawValue ?? "").filter(Boolean).join("\n");
-        if (enhancedText) texts.push(enhancedText);
-      }
-      if (includeEffortRegion && /耗能|体能训练详细信息/.test(fullText)) {
-        const rectangle = effortCropRectangle(bitmap.width, bitmap.height);
-        const effortBitmap = await createImageBitmap(
-          file,
-          rectangle.left,
-          rectangle.top,
-          rectangle.width,
-          rectangle.height
-        );
-        const effortResults = await detector.detect(effortBitmap);
-        const effortText = effortResults.map((result) => result.rawValue ?? "").filter(Boolean).join("\n");
-        if (effortText) priorityTexts.push(`耗能评分\n${effortText}`);
-        effortBitmap.close();
-      }
-      bitmap.close();
-    }
-    return [...priorityTexts, ...texts].join("\n");
-  }
+const ocrTerms = ["体能训练详细信息","体能训练时间","总千卡数","动态千卡","环境","相对湿度","空气质量","湿度","天气","气温","温度","距离","平均功率","平均配速","平均心率","平均步频","时间","单段","配速","心率","步频","功率","公里","耗能评分"].map(term=>[new RegExp([...term].join("[ \\t]*"), "g"),term] as const);
+const cleanOcrSpacing = (value:string) => ocrTerms.reduce((text,[pattern,term])=>text.replace(pattern,term),value).replace(/[ \t]+\n/g,"\n").trim();
 
-  const { createWorker, PSM } = await import("tesseract.js");
-  const worker = await createWorker(["eng", "chi_sim"]);
-  try {
-    for (const file of files) {
-      await worker.setParameters({
-        tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
-        tessedit_char_whitelist: "",
-        preserve_interword_spaces: "1"
-      });
-      const result = await worker.recognize(file);
-      if (result.data.text.trim()) {
-        texts.push(result.data.text.trim());
-      }
-      if (includeEffortRegion) {
-        const canvases = await createOverviewMetricCanvases(file, result.data.text);
-        for (const canvas of canvases) {
-          const metricResult = await worker.recognize(canvas);
-          const supplement = buildOverviewMetricSupplement(result.data.text, metricResult.data.text);
-          if (supplement) priorityTexts.push(supplement);
-        }
-      }
-      if (includeSplitEnhancement) {
-        const enhancedCanvas = await createSplitOcrCanvas(file);
-        const enhancedResult = await worker.recognize(enhancedCanvas);
-        if (enhancedResult.data.text.trim()) {
-          texts.push(enhancedResult.data.text.trim());
-        }
-      }
-      if (includeEffortRegion && /耗能|体能训练详细信息/.test(result.data.text)) {
-        const effortCanvas = await createEffortScoreCanvas(file);
-        await worker.setParameters({
-          tessedit_pageseg_mode: PSM.SINGLE_CHAR,
-          tessedit_char_whitelist: "0123456789",
-          preserve_interword_spaces: "1"
-        });
-        const effortResult = await worker.recognize(effortCanvas);
-        if (effortResult.data.text.trim()) {
-          priorityTexts.push(`耗能评分\n${effortResult.data.text.trim()}`);
-        }
-      }
-    }
-  } finally {
-    await worker.terminate();
+// Rebuild reading order by row when a native detector returns separate columns out of order.
+type PositionedText = { text: string; x: number; y: number; h: number };
+function orderedText(items: PositionedText[], fallback: string) {
+  if (!items.length) return cleanOcrSpacing(fallback);
+  const lines: Array<{ mid: number; height: number; items: PositionedText[] }> = [];
+  for (const item of items.filter(x=>x.text.trim() && x.h>0).sort((a,b)=>a.y+a.h/2-b.y-b.h/2 || a.x-b.x)) {
+    const mid=item.y+item.h/2;
+    const line=lines.at(-1);
+    if (line && Math.abs(line.mid-mid) <= Math.max(3, Math.min(line.height,item.h)*0.60)) {
+      line.items.push(item);
+    } else lines.push({mid, height:item.h, items:[item]});
   }
-  return [...priorityTexts, ...texts].join("\n");
+  return cleanOcrSpacing(lines.map(l=>l.items.sort((a,b)=>a.x-b.x).map(x=>x.text.trim()).join(" ")).join("\n") || fallback);
 }
+
+async function readWorkoutImages(files: File[], report: (index: number) => void, stillCurrent: () => boolean): Promise<ScreenshotPage[]> {
+  const pages: ScreenshotPage[] = [];
+  const native = window.TextDetector ? new window.TextDetector() : null;
+  let worker: import("tesseract.js").Worker | undefined;
+  const read = async (source: File | HTMLCanvasElement, digit = false): Promise<string> => {
+    if (native) {
+      let bitmap: ImageBitmap | undefined;
+      try {
+        const detections = await native.detect(source instanceof File ? (bitmap = await createImageBitmap(source)) : source);
+        const regions = detections.map(item => ({...item, box:(item as TextDetectionResult & { boundingBox?: DOMRect }).boundingBox}));
+        const text = orderedText(regions.every(r => !!r.box && !r.rawValue?.trim().includes("\n"))
+          ? regions.map(r => ({text:r.rawValue ?? "",x:r.box!.x,y:r.box!.y,h:r.box!.height})) : [],
+          detections.map(r=>r.rawValue ?? "").join("\n"));
+        if (text) return text;
+      } catch { /* Unsupported native source: use the existing local WASM engine. */ }
+      finally { bitmap?.close(); }
+    }
+    const {createWorker, PSM} = await import("tesseract.js");
+    if (!worker) worker=await createWorker(["eng","chi_sim"]);
+    await worker.setParameters({tessedit_pageseg_mode:digit ? PSM.SINGLE_CHAR : PSM.SINGLE_BLOCK,
+      tessedit_char_whitelist:digit ? "0123456789" : "", preserve_interword_spaces:"1"});
+    const {data} = await worker.recognize(source, {}, {text:true,blocks:!digit});
+    return orderedText((data.blocks??[]).flatMap(b=>b.paragraphs.flatMap(p=>p.lines.flatMap(l=>l.words.map(w=>({
+      text:w.text,x:w.bbox.x0,y:w.bbox.y0,h:w.bbox.y1-w.bbox.y0
+    }))))), data.text);
+  };
+  try {
+    for (const [index,file] of files.entries()) {
+      if (!stillCurrent()) break;
+      report(index);
+      const page: ScreenshotPage = {name:`图 ${index+1} · ${file.name}`,text:""};
+      try {
+        page.text=await read(file);
+        const kind=classifyPage(page.text);
+        if (kind.overview && stillCurrent()) {
+          const supplements:string[]=[];
+          try {
+            for (const canvas of await createOverviewMetricCanvases(file,page.text)) {
+              const recovered=buildOverviewMetricSupplement(page.text,await read(canvas));
+              if (recovered) supplements.push(recovered);
+            }
+            if (/耗能|努力程度/.test(page.text) && !extractRunDraftFromOcrText(page.text).effortScore) {
+              const score=await read(await createEffortScoreCanvas(file),true);
+              if (/^[1-9]$|^10$/.test(score)) supplements.push(`耗能评分 ${score}`);
+            }
+          } catch { /* Keep the readable full page if an optional crop fails. */ }
+          page.overviewText=supplements.join("\n");
+        }
+        if ((kind.splits || (!kind.overview && !kind.weather)) && stillCurrent()) {
+          try { page.splitText=await read(await createSplitOcrCanvas(file)); } catch { /* full page remains usable */ }
+        }
+        if (!page.text.trim() && !page.splitText?.trim()) page.error="没有识别到文字";
+      } catch { page.error="无法读取，请检查图片或手动录入"; }
+      pages.push(page);
+    }
+  } finally { if (worker) await worker.terminate(); }
+  return pages;
+}
+
 
 function nearestWeight(run: RunningRecord, weights: WeightRecord[]): WeightRecord | null {
   const runMs = new Date(run.dateTime).getTime();
@@ -3594,11 +3584,23 @@ function RunForm({
   const saving = useRef(false);
   const [draft, setDraft] = useState<RunDraft>(() => (editingRun ? draftFromRun(editingRun) : newRunDraft()));
   const [files, setFiles] = useState<File[]>([]);
+  const [attachImages,setAttachImages] = useState(true);
+  const attachmentLimit = files.length > 6 || files.reduce((sum,f)=>sum+f.size,0) > 4*1024*1024 ||
+    files.some(f=>!["image/jpeg","image/png","image/webp","image/heic","image/heif"].includes(f.type.toLowerCase()));
   const [filePreviews, setFilePreviews] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [recognizedText, setRecognizedText] = useState("");
-  const [splitReviewFields, setSplitReviewFields] = useState<string[]>([]);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importPages, setImportPages] = useState<ScreenshotPage[]>([]);
+  const [importReport, setImportReport] = useState<ReturnType<typeof buildImportBatch> | null>(null);
+  const [importConflicts, setImportConflicts] = useState<ReturnType<typeof buildImportBatch>["conflicts"]>([]);
+  const [progress, setProgress] = useState("");
+  const requestId = useRef(0);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const editedDate = useRef(false);
+  const clearIssue = (path: string) => setImportConflicts((prev) => prev.filter(item => item.path !== path));
   const isNarrow = useNarrowViewport();
   const [mobileSections, setMobileSections] = useState({ performance: true, environment: false, notes: false });
 
@@ -3606,12 +3608,15 @@ function RunForm({
     setDraft(editingRun ? draftFromRun(editingRun) : newRunDraft());
     setFiles([]);
     setRecognizedText("");
-    setSplitReviewFields([]);
+    requestId.current += 1;
+    editedDate.current = false;
+    setImportBusy(false); setImportPages([]); setImportReport(null); setImportConflicts([]); setProgress(""); setMessage("");
     setMobileSections({
       performance: true,
       environment: Boolean(editingRun),
       notes: Boolean(editingRun)
     });
+    return () => { requestId.current += 1; };
   }, [editingRun]);
 
   useEffect(() => {
@@ -3621,6 +3626,8 @@ function RunForm({
   }, [files]);
 
   function setField<K extends keyof RunDraft>(key: K, value: RunDraft[K]) {
+    if (key === "dateTime") editedDate.current = true;
+    clearIssue(String(key));
     setDraft((current) => ({ ...current, [key]: value }));
   }
 
@@ -3633,11 +3640,11 @@ function RunForm({
       ...current,
       splits: current.splits.map((split, splitIndex) => (splitIndex === index ? { ...split, [key]: value } : split))
     }));
-    setSplitReviewFields((current) => current.filter((item) => item !== `${index + 1}:${key}`));
+    clearIssue(`${index + 1}:${key}`);
   }
 
   function splitNeedsReview(index: number, field: SplitMetricField): boolean {
-    return splitReviewFields.includes(`${index + 1}:${field}`);
+    return importConflicts.some(item => item.path === `${index + 1}:${field}`);
   }
 
   function addCompleteSplit() {
@@ -3654,6 +3661,11 @@ function RunForm({
   }
 
   function removeSplit(index: number) {
+    setImportConflicts(prev => prev.filter(item => !item.path.startsWith(`${index + 1}:`)).map(item => {
+      const match = /^(\d+):(.*)$/.exec(item.path);
+      if (!match || Number(match[1]) <= index + 1) return item;
+      return {...item, path: `${Number(match[1]) - 1}:${match[2]}`};
+    }));
     setDraft((current) => ({
       ...current,
       splits: current.splits.filter((_split, splitIndex) => splitIndex !== index)
@@ -3662,7 +3674,7 @@ function RunForm({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (saving.current) return;
+    if (saving.current || importBusy || importConflicts.length || importReport?.blocked || importReport?.needsDistance) return;
     saving.current = true;
     setBusy(true);
     setMessage("");
@@ -3686,7 +3698,13 @@ function RunForm({
         setMessage("已取消保存，输入和截图已保留，请先核对历史记录。");
         return;
       }
-      const uploaded = files.length > 0 ? await api.uploadScreenshots(draft.id, files) : { keys: [] };
+      for (const [index, split] of draft.splits.entries()) {
+        if (split.kind === "tail" ? !(parseDuration(split.duration ?? "") > 0) :
+          (!split.pace || !(parsePace(split.pace) > 0) || !split.heartRateBpm || !split.cadenceSpm)) {
+          throw new Error(`请补齐第 ${index + 1} 段的必填数据，或移除不需要的分段，再保存。`);
+        }
+      }
+      const uploaded = files.length > 0 && attachImages && !attachmentLimit ? await api.uploadScreenshots(draft.id, files) : { keys: [] };
       const splits: RunSplit[] = draft.splits.map((split, index) => split.kind === "tail"
         ? {
             index: index + 1,
@@ -3740,7 +3758,7 @@ function RunForm({
       }
       setDraft(newRunDraft());
       setFiles([]);
-      setRecognizedText("");
+      setRecognizedText(""); setImportReport(null); setImportPages([]); setImportConflicts([]);
       setMessage(editingRun ? "跑步记录已更新。" : "跑步记录已保存。");
       onSaved(savedRun);
       onCancelEdit();
@@ -3752,77 +3770,82 @@ function RunForm({
     }
   }
 
-  async function recognizeScreenshots() {
-    if (files.length === 0) {
-      setMessage("请先选择一张或多张截图。");
-      return;
-    }
-    setMessage(window.TextDetector ? "正在使用浏览器内置识别，请稍等。" : "正在使用兼容 OCR 识别，首次加载可能需要几十秒。");
-    try {
-      const text = await detectTextFromImages(files, true);
-      const patch = extractRunDraftFromOcrText(text);
-      setRecognizedText(text || "未识别到文本。");
-      if (Object.keys(patch).length === 0) {
-        setMessage("未识别到可用的跑步总览数据，请检查截图是否包含体能训练时间和距离。");
-        return;
+  function applyRecognition(pages: ScreenshotPage[]) {
+    const current = draftRef.current;
+    const result = buildImportBatch(pages, current.distanceKm);
+    const issues = result.conflicts.map(i => ({ ...i, choices: [...i.choices] }));
+    // A populated draft is not disposable. Manual entries and stored records always participate in review.
+    const out: RunDraft = { ...current, splits: current.splits.map(s=>({...s})) };
+    const labels:Record<string,string> = {dateTime:"开始时间",distanceKm:"距离",duration:"用时",avgPace:"平均配速",
+      avgPowerW:"平均功率",avgCadenceSpm:"平均步频",avgHeartRateBpm:"平均心率",elevationGainM:"爬升",
+      effortScore:"耗能评分",temperatureC:"气温",humidityPct:"湿度",aqi:"空气质量",pace:"配速",heartRateBpm:"心率",powerW:"功率",cadenceSpm:"步频"};
+    const assign = (path:string, old:string, incoming:string) => {
+      if (!incoming) return old;
+      const same = old === incoming || (/^\d+:\d\d(?::\d\d)?$/.test(old) && old.replace(/^0+(?=\d)/,"")===incoming.replace(/^0+(?=\d)/,""))
+        || (/^-?\d+(\.\d+)?$/.test(old) && Number(old) === Number(incoming));
+      if (!old || same) return incoming;
+      const [first,field] = path.split(":");
+      if (!issues.some(i=>i.path===path)) issues.push({path,label:field ? `第 ${first} 段 · ${labels[field] ?? field}` : (labels[path]??path),
+        choices:[{value:old,source:"当前表单"},{value:incoming,source:"此次截图"}]});
+      return old;
+    };
+    if (!result.blocked) {
+      for (const [key,value] of Object.entries(result.patch)) {
+        const k=key as keyof typeof result.patch;
+        out[k] = assign(key, k==="dateTime" && !editingRun && !editedDate.current ? "" : out[k],value ?? "");
       }
-      setDraft((current) => ({ ...current, ...patch }));
-      const warnings = getRunOcrWarnings(patch);
-      setMessage(
-        warnings.length > 0
-          ? `已根据截图预填；${warnings.join("；")}。请校对后再保存。`
-          : "已识别总览数据，请校对后再保存。"
-      );
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "截图识别失败，请手动校对录入。");
+      if (result.patch.dateTime) editedDate.current=true;
+      // Do not attach the wrong workout's splits while its overview identity is unresolved.
+      if (result.splits.length && issues.some(i=>i.path==="dateTime" || i.path==="distanceKm")) {
+        result.notes.push("距离或开始时间与表单不同，暂不合并分段。请核对记录后按“重新核对”再合并。");
+      } else if (result.splits.length) {
+        result.splits.forEach((split, i) => {
+          const prior=out.splits[i];
+          if (!prior) {out.splits[i]={...split};return;}
+          if (prior.kind!==split.kind) {
+            result.notes.push(`第 ${i+1} 段和已有分段类型不同，已保留表单原值，请手动核对。`); return;
+          }
+          const merged={...prior};
+          for (const k of ["duration","distanceKm","pace","heartRateBpm","powerW","cadenceSpm"] as const) {
+            if (split[k]) merged[k]=assign(`${i+1}:${k}`,prior[k]??"",split[k]!);
+          }
+          out.splits[i]=merged;
+        });
+      }
+      setDraft(out);
+      if (result.patch.temperatureC!==undefined || result.patch.humidityPct!==undefined || result.patch.aqi!==undefined
+        || issues.some(i=>["temperatureC","humidityPct","aqi"].includes(i.path))) {
+        setMobileSections(s=>({...s,environment:true}));
+      }
+    }
+    setImportReport(result); setImportConflicts(issues);
+    setMessage("");
+  }
+
+  async function importScreenshots(selected: File[]) {
+    const token=++requestId.current;
+    setAttachImages(true); setFiles(selected); setRecognizedText(""); setImportPages([]); setImportReport(null); setImportConflicts([]); setMessage(""); setProgress("");
+    if (!selected.length) {setImportBusy(false);return;}
+    setImportBusy(true);
+    try {
+      const pages=await readWorkoutImages(selected, i=>setProgress(`正在识别第 ${i+1} / ${selected.length} 张`), ()=>requestId.current===token);
+      if (requestId.current!==token) return;
+      setImportPages(pages);
+      setRecognizedText(pages.map(p=>`${p.name}\n${p.text||p.error||"未识别到文字"}`).join("\n\n"));
+      applyRecognition(pages);
+    } catch {
+      if (requestId.current===token) setMessage("未能完成识别，已保留表单。可重新选择图片或手动录入。");
+    } finally {
+      if(requestId.current===token) {setImportBusy(false);setProgress("");}
     }
   }
 
-  async function recognizeSplits() {
-    if (files.length === 0) {
-      setMessage("请先选择一张或多张单段截图。");
-      return;
-    }
-    const totalDistanceKm = Number(draft.distanceKm);
-    if (!Number.isFinite(totalDistanceKm) || totalDistanceKm <= 0) {
-      setMessage("请先填写本次跑步总距离，再识别单段数据。");
-      return;
-    }
-    setSplitReviewFields([]);
-    setMessage(window.TextDetector ? "正在识别单段截图，请稍等。" : "正在使用兼容 OCR 识别单段，首次加载可能需要几十秒。");
-    try {
-      const text = await detectTextFromImages(files, false, true);
-      const result = extractSplitsFromOcrText(text, totalDistanceKm);
-      setRecognizedText(text || "未识别到文本。");
-      if (result.splits.length === 0) {
-        setMessage("未识别到可用单段数据，请检查截图是否包含段号、配速、心率、功率或步频。");
-        return;
-      }
-      setDraft((current) => ({ ...current, splits: result.splits }));
-      setSplitReviewFields(result.ambiguousFields.map(({ index, field }) => `${index}:${field}`));
-      const droppedText =
-        result.droppedIndexes.length > 0 ? `已忽略超出总距离的第 ${result.droppedIndexes.join("、")} 段。` : "";
-      const missingText =
-        result.missingIndexes.length > 0 ? `未找到第 ${result.missingIndexes.join("、")} 段，已保留空行等待补录。` : "";
-      const incompleteText =
-        result.incompleteIndexes.length > 0 ? `第 ${result.incompleteIndexes.join("、")} 段有字段未可靠识别，请重点校对。` : "各保留分段字段完整。";
-      const optionalPowerText = result.powerOptional ? "截图未包含功率列，功率已留空，可直接保存。" : "";
-      const fieldLabels: Record<SplitMetricField, string> = {
-        pace: "配速",
-        heartRateBpm: "心率",
-        powerW: "功率",
-        cadenceSpm: "步频"
-      };
-      const ambiguityText = result.ambiguousFields.length > 0
-        ? `存在候选冲突：${result.ambiguousFields.map(({ index, field, candidates }) => `第${index}段${fieldLabels[field]} ${candidates.join(" / ")}`).join("；")}，黄色字段请人工确认。`
-        : "";
-      const completeSplitCount = result.splits.filter((split) => split.kind !== "tail").length;
-      const tailText = result.tailDuration ? `已追加尾段 ${result.tailDuration}，仅保留时间。` : "未发现可确认的短尾段。";
-      setMessage(`已识别 ${result.detectedCount} 段，保留 ${completeSplitCount} 段完整公里。${tailText}${droppedText}${missingText}${incompleteText}${optionalPowerText}${ambiguityText}`);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "单段截图识别失败，请手动校对录入。");
-    }
+  function chooseCandidate(path: string,value:string) {
+    const m=/^(\d+):(\w+)$/.exec(path);
+    if(m) setSplit(Number(m[1])-1,m[2] as keyof SplitDraft,value);
+    else setField(path as keyof Omit<RunDraft,"splits"|"screenshotKeys">,value);
   }
+
 
   return (
     <section className="panel run-entry-panel">
@@ -3851,6 +3874,44 @@ function RunForm({
         </div>
       </div>
       <form className="data-form run-form" onSubmit={submit}>
+        <section className="wide screenshot-import" aria-label="截图识别录入">
+          <div className="screenshot-import-header">
+            <div><strong>截图识别录入</strong><p>可同时选择同一次跑步的总览、分段和天气截图，不用按顺序。</p></div>
+            <label className="screenshot-picker">
+              <span>{importBusy ? "识别中…" : files.length ? "重选截图" : "选择截图"}</span>
+              <input type="file" accept="image/*" multiple disabled={importBusy || busy} aria-label="选择跑步截图"
+                onChange={e=>{const selected=Array.from(e.currentTarget.files??[]);e.currentTarget.value="";if(selected.length)void importScreenshots(selected);}} />
+            </label>
+          </div>
+          {progress && <div role="status">{progress}</div>}
+          {importReport && <div className="screenshot-report" role="status">
+            <strong>{importReport.blocked ? "先核对是否同一次跑步" : importReport.needsDistance ? "还需要本次总距离" :
+              importConflicts.length ? `有 ${importConflicts.length} 个数字需要确认` :
+              Object.keys(importReport.patch).length || importReport.splits.length ? "已填入表单，核对后再保存" : "未识别到可填写的数据"}</strong>
+            {importReport.notes.map((n,i)=><p key={i}>{n}</p>)}
+            {importReport.needsDistance && <p>在下方填写总距离，再点“重新核对”。无需再次识图。</p>}
+          </div>}
+          {!importReport?.blocked && importConflicts.length>0 && <div className="screenshot-conflicts" role="group" aria-label="待确认的识别结果">
+            <p>请选正确的数字，或在表单中手动修改。</p>
+            {importConflicts.map(issue=><div key={issue.path}>
+              <strong>{issue.label}</strong>
+              {issue.choices.map((c,i)=><button type="button" key={i} onClick={()=>chooseCandidate(issue.path,c.value)}>{c.value} <small>{c.source}</small></button>)}
+            </div>)}
+          </div>}
+          {!!filePreviews.length && <details className="screenshot-details"><summary>
+            查看 {filePreviews.length} 张截图{importPages.length ? "与识别文字" : ""}</summary>
+            <div className="screenshot-grid">{filePreviews.map((preview,index)=>
+              <figure key={preview}><img src={preview} alt={`原始截图 ${index+1}`} /><figcaption>图 {index+1} · {importReport?.kinds[index] ?? "待识别"}</figcaption></figure>)}</div>
+            {recognizedText && <textarea readOnly value={recognizedText} aria-label="逐图识别文字" />}
+          </details>}
+          {!!files.length && (attachmentLimit ? <p>本批超过附件限制（6 张、合计 4 MB）或格式不支持。仍可识别并保存数字，不附原图。</p> :
+            <label className="screenshot-attach"><input type="checkbox" checked={attachImages} onChange={e=>setAttachImages(e.target.checked)} />保存记录时附上原图</label>)}
+          {!!files.length && !importBusy && <div className="screenshot-tools">
+            {importPages.length>0 && <button type="button" className="ghost-button small-button" onClick={()=>applyRecognition(importPages)}>重新核对</button>}
+            <button type="button" className="ghost-button small-button" onClick={()=>void importScreenshots([])}>移除所选截图</button>
+          </div>}
+        </section>
+
         <label className="wide">
           日期时间
           <input type="datetime-local" required value={draft.dateTime} onChange={(event) => setField("dateTime", event.target.value)} />
@@ -3995,31 +4056,6 @@ function RunForm({
             />
           </label>
         </div>}
-        <label className="wide">
-          Apple Watch 截图
-          <input type="file" accept="image/*" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
-        </label>
-        {filePreviews.length > 0 && (
-          <div className="wide screenshot-review">
-            <div className="screenshot-toolbar">
-              <strong>截图待确认</strong>
-              <div className="inline-actions">
-                <button type="button" className="ghost-button" onClick={recognizeScreenshots}>
-                  识别总览
-                </button>
-                <button type="button" className="ghost-button" onClick={recognizeSplits}>
-                  识别单段
-                </button>
-              </div>
-            </div>
-            <div className="screenshot-grid">
-              {filePreviews.map((preview, index) => (
-                <img key={preview} src={preview} alt={`running screenshot ${index + 1}`} />
-              ))}
-            </div>
-            {recognizedText && <textarea readOnly value={recognizedText} aria-label="recognized text" />}
-          </div>
-        )}
         {draft.splits.length > 0 && (
           <div className="split-table wide">
             {draft.splits.map((split, index) => split.kind === "tail" ? (
@@ -4062,7 +4098,7 @@ function RunForm({
         )}
         {message && <p className="form-message wide">{message}</p>}
         <div className="run-save-bar wide">
-          <button className="primary-button" disabled={busy}>
+          <button className="primary-button" disabled={busy || importBusy || importConflicts.length > 0 || Boolean(importReport?.blocked || importReport?.needsDistance)}>
             {busy ? "保存中..." : editingRun ? "确认更新记录" : "保存跑步记录"}
           </button>
         </div>

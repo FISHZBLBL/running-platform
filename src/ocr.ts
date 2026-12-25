@@ -39,6 +39,9 @@ export type RunOcrPatch = Partial<{
   avgHeartRateBpm: string;
   elevationGainM: string;
   effortScore: string;
+  temperatureC: string;
+  humidityPct: string;
+  aqi: string;
 }>;
 
 const emptySplit: SplitDraft = {
@@ -648,7 +651,7 @@ export function extractRunDraftFromText(text: string, referenceDate = new Date()
   const pairedPower = pairedPowerCadence ? metricInRange(pairedPowerCadence[1], 50, 600) : null;
   const pairedCadence = pairedPowerCadence ? metricInRange(pairedPowerCadence[2], 120, 230) : null;
   const paceValue = extractPaceValue(normalized, paceSection);
-  const result: RunOcrPatch = {};
+  const result: RunOcrPatch = extractWeather(text);
   const dateTime = localDateTimeFromText(normalized, referenceDate);
   if (dateTime) result.dateTime = dateTime;
   if (distanceMatch) result.distanceKm = distanceMatch[1];
@@ -711,4 +714,162 @@ export function getRunOcrWarnings(patch: RunOcrPatch): string[] {
     }
   }
   return warnings;
+}
+
+/**
+ * Conservative weather parsing: accept labelled values or clear units within the
+ * environment panel; never borrow a bare number from heart rate, cadence or AQI.
+ */
+function extractWeather(text: string): RunOcrPatch {
+  const normalized = text.normalize("NFKC")
+    .replace(/[−﹣－–—]/g, "-")
+    .replace(/环[ \t]+境/g, "环境")
+    .replace(/天[ \t]+气/g, "天气")
+    .replace(/气[ \t]+温/g, "气温")
+    .replace(/温[ \t]+度/g, "温度")
+    .replace(/湿[ \t]+度/g, "湿度")
+    .replace(/空[ \t]*气[ \t]*质[ \t]*量/g, "空气质量")
+    .replace(/\bA[ \t]*Q[ \t]*I\b/gi, "AQI");
+  const environment = normalized.match(/(?:环境|天气|天氣|氣象|气象|weather|environment)\s*([\s\S]{0,220})/i);
+  const region = environment
+    ? environment[1].split(/单段|训练详细信息|心率图|摘要|共享|Fitness\+/)[0]
+    : normalized;
+  const temperature = "(-?\\s*\\d{1,2}(?:\\.\\d+)?)";
+  const humidity = "(\\d{1,3}(?:\\.\\d+)?)";
+  const airQuality = "(\\d{1,3})";
+  const tempLabel = "(?:气温|氣溫|温度|溫度|temperature)";
+  const humidityLabel = "(?:相对湿度|相對濕度|湿度|濕度|humidity)";
+  const aqiLabel = "(?:空气质量指数|空氣品質指數|空气质量|空氣品質|AQI|air\\s*quality(?:\\s*index)?)";
+  // The value must actually follow a label (not an arbitrary number within a
+  // wide text window), or carry an intact, distinctive Celsius unit.
+  const labelled = (label: string, number: string) =>
+    new RegExp(label + "\\s*[:：]?\\s*" + number + "(?![\\d.])", "i");
+  const tempUnit = new RegExp("(?<![\\d.:])" + temperature + "\\s*°\\s*[Cc]", "i");
+  const tempInPanel = new RegExp("(?<![\\d.:])" + temperature + "\\s*°(?!\\s*F)", "i");
+  const humidInPanel = new RegExp("(?<![\\d.])" + humidity + "\\s*%");
+  const pick = (value: string | undefined, min: number, max: number) => {
+    if (value === undefined) return undefined;
+    const number = Number(value.replace(/\s+/g, ""));
+    return Number.isFinite(number) && number >= min && number <= max ? String(number) : undefined;
+  };
+
+  // Apple Fitness often lays out a single value row above its captions:
+  //     −7°     27%     21
+  //     天气    湿度    空气质量
+  // Only look immediately above this precise label sequence. A missing AQI
+  // is not replaced by a clock, a distance, or another number on the page.
+  const reverseLabels = /(?:天气|氣象|天氣|气象|温度|氣溫|weather|temperature)\s*(?:湿度|濕度|humidity)\s*(?:空气质量(?:指数)?|空氣品質(?:指數)?|AQI|air\s*quality(?:\s*index)?)/i.exec(normalized);
+  const preceding = reverseLabels?.index === undefined
+    ? ""
+    : normalized.slice(0, reverseLabels.index).trimEnd().split(/\r?\n/).at(-1) ?? "";
+  const reverseTemperature = preceding.match(tempInPanel)?.[1];
+  const reverseHumidity = preceding.match(humidInPanel)?.[1];
+  // Require an intact humidity unit before any bare AQI number in this
+  // value row, and no other digits or units after it. Icons may be OCRed
+  // as punctuation or symbols, but a date/time/distance is not an AQI.
+  const reverseAqi = preceding.match(/\d{1,3}(?:\.\d+)?\s*%[^\d\r\n:\u4e00-\u9fff]{0,14}(\d{1,3})\s*$/)?.[1];
+  const result: RunOcrPatch = {};
+  const t = pick(
+    region.match(new RegExp(labelled(tempLabel, temperature).source + "(?!\\s*°?\\s*F\\b)", "i"))?.[1] ??
+      region.match(tempUnit)?.[1] ??
+      (environment ? region.match(tempInPanel)?.[1] : undefined) ?? reverseTemperature,
+    -80, 60
+  );
+  const h = pick(
+    region.match(labelled(humidityLabel, humidity))?.[1] ??
+      (environment ? region.match(humidInPanel)?.[1] : undefined) ?? reverseHumidity,
+    0, 100
+  );
+  // Some OCR engines read three labels across the row, then the values.
+  // Recover AQI from a grouped layout only when the two preceding numeric
+  // values carry their distinctive temperature/humidity units.
+  const grouped = new RegExp(
+    aqiLabel + "\\s*[:：]?\\s*" + temperature + "\\s*°\\s*[Cc]?\\s*" +
+    humidity + "\\s*%\\s*" + airQuality + "(?![\\d.])", "i"
+  );
+  const groupedValues = region.match(grouped);
+  const directAqi = region.match(new RegExp(
+    aqiLabel + "\\s*[:：]?\\s*" + airQuality + "(?![\\d.]|\\s*[°%])", "i"
+  ));
+  const a = pick(groupedValues?.[3] ?? directAqi?.[1] ?? reverseAqi, 0, 500);
+  if (t !== undefined) result.temperatureC = t;
+  if (h !== undefined) result.humidityPct = h;
+  if (a !== undefined) result.aqi = a;
+  return result;
+}
+
+/**
+ * Partial, indexed evidence from a single OCR pass. No inferred row numbers,
+ * no merging by array position, no time-as-pace fallback. A second result for
+ * the same index is intentionally retained for the caller to flag conflicts.
+ */
+export function extractIndexedSplitEvidence(text: string): { index: number; patch: Partial<SplitDraft> }[] {
+  const normalized = normalizeSplitText(text.normalize("NFKC"));
+  const rowPattern = /(?:^|\n)\s*(?:[>›❯»〉❭❱|｜]\s*){0,3}(\d{1,2})(?=\s+(?:["']?\s*)?(?:\d{1,2}:\d{2}|\d{1,2}\s*'\s*\d{2}|\d{2,3}\s*(?:次|bpm|步|spm|瓦|[Ww]\b)|0\s*(?:瓦|[Ww]\b)|[:'"]\s*\d{1,2}|\d{1,2}["']))/gi;
+  const matches = [...normalized.matchAll(rowPattern)];
+  return matches.flatMap((row, position) => {
+    const index = Number(row[1]);
+    if (index <= 0) return [];
+    const start = (row.index ?? 0) + row[0].length;
+    const end = matches[position + 1]?.index ?? normalized.length;
+    // The final row must not consume labels/values from another table, a
+    // repeated OCR pass, or the app's lower section.
+    const chunk = normalized.slice(start, end).split(/\n(?:单段|环境|天气|摘要|体能训练详细信息|共享|时间\s+配速|心率\s+(?:功率|步频))/)[0];
+    const headerBefore = normalized.slice(0, row.index ?? 0);
+    const header = headerBefore.slice(Math.max(headerBefore.lastIndexOf("单段"), 0))
+      .split("\n").filter(line => /时间|配速|心率|功率|步频/.test(line)).slice(-6).join(" ");
+    const patch: Partial<SplitDraft> = {};
+
+    // A complete pace has a minute digit followed by a quote and two
+    // second digits. A cropped suffix 24"/公里 or :24 is not a pace.
+    const pace = chunk.match(/(?:^|[\s"”])(\d{1,2})\s*'\s*(\d{2})\s*(?:['"]{0,3}\s*(?:\/\s*(?:公里|km))?|(?=\s|$))/i);
+    if (pace) {
+      const value = formatPaceCandidate(pace[1], pace[2]);
+      if (value) patch.pace = value;
+    }
+    if (header.includes("时间")) {
+      const duration = chunk.match(/^\s*(\d{1,2}:[0-5]\d)(?![\d:])/);
+      if (duration) patch.duration = duration[1].padStart(5, "0");
+      // Some OCR passes render both columns as colon clocks. Only use a
+      // second intact clock if the screenshot explicitly has both columns.
+      if (!patch.pace && patch.duration && header.includes("配速")) {
+        const secondClock = chunk.match(/^\s*\d{1,2}:[0-5]\d\s+(\d{1,2}):([0-5]\d)(?![\d:])/);
+        if (secondClock) {
+          const value = formatPaceCandidate(secondClock[1], secondClock[2]);
+          if (value) patch.pace = value;
+        }
+      }
+    }
+    const heart = chunk.match(/(?<![\d.:])(\d{2,3})\s*(?:次\s*\/?\s*分(?:钟)?|bpm\b)/i);
+    const power = chunk.match(/(?<![\d.:])(0|\d{2,3})\s*(?:瓦|[Ww]\b)/);
+    const cadence = chunk.match(/(?<![\d.:])(\d{2,3})\s*(?:步\s*\/?\s*分(?:钟)?|spm\b|%\s*\/\s*[%9])/i);
+
+    if (heart) {
+      const value = metricInRange(heart[1], 60, 220);
+      if (value) patch.heartRateBpm = value;
+    }
+    if (power) {
+      const value = metricInRange(power[1], 0, 600);
+      if (value) patch.powerW = value;
+    } else if (header.includes("功率") && heart?.index !== undefined) {
+      // Known OCR shapes (218K, 219FR, 198HR) are accepted only with a
+      // clear power-column heading and a full 3-digit number immediately
+      // after the intact heart-rate reading. Do not use a clipped 2/21K,
+      // nor a number that belongs to the cadence column.
+      const afterHeart = chunk.slice(heart.index + heart[0].length);
+      const powerInColumn = afterHeart.match(/^\s*(\d{3})(?:FR|HR|Rg|K)\b/i) ??
+        afterHeart.match(/^\s*(\d{3})\s*$/);
+      if (powerInColumn) {
+        const value = metricInRange(powerInColumn[1], 50, 600);
+        if (value) patch.powerW = value;
+      }
+    }
+    if (cadence) {
+      // A plausible, intact three-digit cadence is required; truncated
+      // entries (1, 17, 17¢, 17.) remain absent.
+      const value = metricInRange(cadence[1], 100, 250);
+      if (value) patch.cadenceSpm = value;
+    }
+    return Object.keys(patch).length ? [{ index, patch }] : [];
+  });
 }
