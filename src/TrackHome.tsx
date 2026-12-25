@@ -35,7 +35,7 @@ export function TrackHome({runs,username,ready,failed,onAdd,onHistory}:Props){
  const [day,setDay]=useState(today),[offset,setOffset]=useState(0),[daily,setDaily]=useState(false);
  useEffect(()=>{const fn=()=>setDay(today());document.addEventListener('visibilitychange',fn);const t=setInterval(fn,60000);return()=>{clearInterval(t);document.removeEventListener('visibilitychange',fn)}},[]);
  const week=useMemo(()=>buildWeekSummary(runs,shiftDate(day,offset*7)),[runs,day,offset]);
- useEffect(()=>{const tag=document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');const old=tag?.content;if(tag)tag.content='#000000';return()=>{if(tag&&old!==undefined)tag.content=old}},[]);
+
  const start=week.days[0].date,end=week.days[6].date;
  const latest=useMemo(()=>runs.filter(r=>runLocalDate(r)>=start&&runLocalDate(r)<=end&&r.distanceKm>0).sort((a,b)=>b.dateTime.localeCompare(a.dateTime))[0],[runs,start,end]);
  const sec=Math.round(latest?.avgPaceSecPerKm||0);const pace=sec?Math.floor(sec/60)+'′'+String(sec%60).padStart(2,'0')+'″/km':'—';

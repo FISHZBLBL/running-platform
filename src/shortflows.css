@@ -1,0 +1,17 @@
+/* Mobile task navigation; keep the existing forms, data and accessible semantics. */
+.records-page[hidden], .c1-record-pane[hidden], .shoe-form[hidden], .vdot-table-wrap[hidden] {display:none!important}
+.c1-record-pane {min-width:0}
+.c1-record-tabs {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;margin:0;padding:3px;border-radius:15px;background:rgba(128,128,138,.15);border:1px solid rgba(128,128,148,.24)}
+.c1-record-tabs button {min-width:0;padding:5px 4px;min-height:44px;background:transparent;border:0;border-radius:11px;color:inherit;font:inherit;font-size:14px;cursor:pointer}
+.c1-record-tabs button[aria-pressed="true"] {background:rgba(128,128,148,.29);font-weight:650}
+.c1-record-tabs button:focus-visible, .c1-disclosure summary:focus-visible {outline:2px solid currentColor;outline-offset:1px}
+.c1-disclosure {margin:0}
+.c1-disclosure summary {display:flex;gap:10px;justify-content:space-between;align-items:center;list-style:none;cursor:pointer;min-height:44px;font-weight:650}
+.c1-disclosure summary::-webkit-details-marker {display:none}
+.c1-disclosure summary::after {content:"›";display:block;font-size:20px;transition:transform .16s ease;opacity:.65}
+.c1-disclosure[open]>summary::after {transform:rotate(90deg)}
+.c1-disclosure summary .c1-detail-hint {margin-left:auto;font-size:13px;font-weight:450;opacity:.78}
+.c1-disclosure>form {padding-top:10px}
+.c1-prediction-detail>summary {padding:4px 18px;border-top:1px solid rgba(128,128,148,.2)}
+.c1-flow-control {margin:0 0 12px}
+@media(prefers-reduced-motion:reduce){.c1-disclosure summary::after{transition:none}}
