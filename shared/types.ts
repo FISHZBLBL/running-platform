@@ -249,7 +249,7 @@ export type NearTargetLongRunPrediction = {
 };
 
 export type SmartPredictionSummary = {
-  modelVersion: "smart-v6";
+  modelVersion: "smart-v7";
   predictedFinishSec: number;
   rangeSec: { optimistic: number; conservative: number };
   confidence: PredictionConfidence;
@@ -269,7 +269,7 @@ export type PredictionBacktestEntry = {
   runId: string;
   date: string;
   distanceKm: number;
-  benchmarkType: "pb" | "race";
+  benchmarkType: "pb" | "race" | "time-trial";
   benchmarkLabel: string;
   inputRunCount: number;
   performanceSampleCount: number;

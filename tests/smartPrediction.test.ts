@@ -173,7 +173,7 @@ describe("smart prediction", () => {
       })
     ], 21.0975, { referenceDate: new Date("2026-06-15T00:00:00.000Z") });
 
-    expect(prediction?.modelVersion).toBe("smart-v6");
+    expect(prediction?.modelVersion).toBe("smart-v7");
     expect(prediction?.nearTargetLongRun).toMatchObject({ sourceRunId: "long-18k", supportingRunCount: 1, splitCount: 18, energyScore: 6 });
     expect(prediction?.nearTargetLongRun?.coveragePercent).toBeCloseTo(85.3, 1);
     expect(prediction?.nearTargetLongRun?.blendWeightPercent).toBeGreaterThan(35);

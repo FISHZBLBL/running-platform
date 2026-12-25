@@ -13,6 +13,7 @@ import type {
 import { runLocalDate } from "./runDates";
 import {
   buildSmartPrediction,
+  isUsablePredictionRun,
   DEFAULT_PERSONAL_PREDICTION_WEIGHTS,
   type SmartPredictionCalibration
 } from "./smartPrediction";
@@ -27,6 +28,7 @@ import {
 type Point = { x: number; y: number };
 
 type PredictionOptions = {
+  referenceDate?: Date;
   targetFinishSec?: number | null;
   targetDate?: string | null;
   runnerProfile?: RunnerProfile | null;
@@ -37,7 +39,7 @@ type BacktestTarget = {
   runIndex: number;
   distanceKm: number;
   durationSec: number;
-  benchmarkType: "pb" | "race";
+  benchmarkType: "pb" | "race" | "time-trial";
   benchmarkLabel: string;
 };
 
@@ -58,7 +60,7 @@ function buildBacktestTargets(sortedRuns: RunningRecord[]): BacktestTarget[] {
       }
     }
 
-    if (run.performanceType === "race") {
+    if (run.performanceType === "race" || run.performanceType === "time-trial") {
       const normalizedRace = performances
         .filter((performance) => isWithinStandardDistanceTolerance(run.distanceKm, performance.distanceKm))
         .sort((a, b) => Math.abs(a.distanceKm - run.distanceKm) - Math.abs(b.distanceKm - run.distanceKm))[0];
@@ -71,8 +73,8 @@ function buildBacktestTargets(sortedRuns: RunningRecord[]): BacktestTarget[] {
           runIndex,
           distanceKm: raceDistanceKm,
           durationSec,
-          benchmarkType: "race",
-          benchmarkLabel: normalizedRace ? `${normalizedRace.label}比赛` : "比赛"
+          benchmarkType: run.performanceType,
+          benchmarkLabel: `${normalizedRace?.label ?? ""}${run.performanceType === "race" ? "比赛" : "计时测试"}`
         });
       }
       return;
@@ -180,7 +182,8 @@ export function buildPrediction(
   targetDistanceKm = 21.0975,
   options: PredictionOptions = {}
 ): PredictionResult {
-  const sortedRuns = [...runs].sort((a, b) => new Date(a.dateTime).getTime() - new Date(b.dateTime).getTime());
+  const asOf = options.referenceDate ?? new Date();
+  const sortedRuns = runs.filter(run => isUsablePredictionRun(run, asOf)).sort((a, b) => new Date(a.dateTime).getTime() - new Date(b.dateTime).getTime());
   const longestDistanceKm = sortedRuns.reduce((max, run) => Math.max(max, run.distanceKm), 0);
   const achievedRun = sortedRuns.find((run) => run.distanceKm >= targetDistanceKm);
   const achievedTargetDate = achievedRun ? runLocalDate(achievedRun) : null;
@@ -216,13 +219,13 @@ export function buildPrediction(
   const startMs = new Date(sortedRuns[0].dateTime).getTime();
   const performanceRunIds = new Set([
     ...vdotModel.personalBests.map((personalBest) => personalBest.sourceRunId),
-    ...sortedRuns.filter((run) => run.performanceType === "race").map((run) => run.id)
+    ...sortedRuns.filter((run) => run.performanceType === "race" || run.performanceType === "time-trial").map((run) => run.id)
   ]);
   const performanceRuns = sortedRuns.filter((run) => performanceRunIds.has(run.id));
   const paceSourceRuns = performanceRuns.length >= 3 ? performanceRuns : sortedRuns;
-  const pacePoints = paceSourceRuns.map((run) => ({ x: dayIndex(run.dateTime, startMs), y: run.avgPaceSecPerKm }));
+  const pacePoints = paceSourceRuns.filter(run => Number.isFinite(run.avgPaceSecPerKm) && run.avgPaceSecPerKm > 0).map((run) => ({ x: dayIndex(run.dateTime, startMs), y: run.avgPaceSecPerKm }));
   const distancePoints = sortedRuns.map((run) => ({ x: dayIndex(run.dateTime, startMs), y: run.distanceKm }));
-  const heartRatePoints = sortedRuns.map((run) => ({ x: dayIndex(run.dateTime, startMs), y: run.avgHeartRateBpm }));
+  const heartRatePoints = sortedRuns.filter(run => Number.isFinite(run.avgHeartRateBpm) && run.avgHeartRateBpm > 0).map((run) => ({ x: dayIndex(run.dateTime, startMs), y: run.avgHeartRateBpm }));
   const paceTrend = linearRegression(pacePoints);
   const distanceTrend = linearRegression(distancePoints);
   const heartRateTrend = linearRegression(heartRatePoints);
@@ -237,6 +240,7 @@ export function buildPrediction(
       : null;
   const calibration = buildSmartCalibration(sortedRuns, options.runnerProfile ?? null, targetDistanceKm);
   const smartPrediction = buildSmartPrediction(sortedRuns, targetDistanceKm, {
+    referenceDate: asOf,
     runnerProfile: options.runnerProfile,
     calibration
   });
@@ -266,16 +270,17 @@ export function buildPrediction(
 
   let predictedFinishSecAtTargetDate: number | null = null;
   const targetDate = options.targetDate ?? null;
-  if (targetDate && vdotModel.range) {
+  if (targetDate && targetDate >= latestRunDate && vdotModel.range) {
     const canUseTargetDate = !predictedDistanceDate || new Date(targetDate).getTime() >= new Date(predictedDistanceDate).getTime();
     if (canUseTargetDate) {
       predictedFinishSecAtTargetDate = smartPrediction?.predictedFinishSec ?? predictDurationFromVdot(vdotModel.range.max, targetDistanceKm);
     }
   }
 
+  const historicalWeights = weights.filter(w => w.date <= asOf.toISOString().slice(0, 10) && Number.isFinite(w.weightKg) && w.weightKg > 0);
   const correlationPoints = sortedRuns
     .map((run) => {
-      const weight = nearestWeight(run.dateTime, weights);
+      const weight = nearestWeight(run.dateTime, historicalWeights);
       return weight ? { x: weight.weightKg, y: run.avgPaceSecPerKm } : null;
     })
     .filter((point): point is Point => Boolean(point));
@@ -324,8 +329,10 @@ export function buildPrediction(
     warnings.push("距离日期按历史最长距离和保守长跑递增估算，不代表比赛日能力或医疗建议。");
   }
   if (targetDate && targetDate < latestRunDate) {
-    warnings.push("目标日期早于最近一次跑步记录，指定日期预测只作历史趋势参考。");
+    warnings.push("目标日期早于最近一次跑步记录。为避免把后来的训练用于预测过去，该日期不显示预测用时。");
   }
+  if (predictedFinishSecAtTargetDate != null) warnings.push("指定日期用时按当前能力投影，并未预测此后训练进步。");
+  if (smartPrediction) warnings.push("用时范围是模型参考范围，可信度表示训练证据充分程度，不是比赛达标概率。");
   if (targetFinishSec && !predictedGoalFinishDate) {
     warnings.push("当前 VDOT 跑力范围或距离基础不足以支持目标用时，建议增加相近距离 PB 或降低目标用时。");
   }
@@ -380,6 +387,7 @@ type PersonalWeightObservation = {
   features: number[];
   targetLogPercent: number;
   logRatio: number;
+  priorOnlyAbsoluteErrorPercent: number;
 };
 
 type WeightedPersonalWeightObservation = PersonalWeightObservation & {
@@ -484,7 +492,7 @@ function buildPersonalWeightObservations(
 ): PersonalWeightObservation[] {
   const observations: PersonalWeightObservation[] = [];
   for (const target of buildBacktestTargets(sortedRuns)) {
-    const priorRuns = sortedRuns.slice(0, target.runIndex);
+    const priorRuns = sortedRuns.slice(0, target.runIndex).filter(run => new Date(run.dateTime).getTime() < new Date(target.run.dateTime).getTime());
     if (priorRuns.length < 3) continue;
     const estimate = buildSmartPrediction(priorRuns, target.distanceKm, {
       runnerProfile,
@@ -494,11 +502,16 @@ function buildPersonalWeightObservations(
     const targetTimeMs = new Date(target.run.dateTime).getTime();
     const ratio = target.durationSec / estimate.predictedFinishSec;
     const impacts = estimate.components.factorImpactsPercent;
+    // Frozen prediction as it could have been made BEFORE this benchmark.
+    // Never measure the spread with parameters fitted on the benchmark itself.
+    const past = calibrationFromObservations(observations.filter(o => o.timeMs < targetTimeMs), target.distanceKm, targetTimeMs);
+    const priorOnly = predictFromPersonalComponents(estimate.components, past.factorWeights, past.finishTimeAdjustmentPercent);
     observations.push({
       runIndex: target.runIndex,
       distanceKm: target.distanceKm,
       timeMs: Number.isFinite(targetTimeMs) ? targetTimeMs : 0,
       defaultPredictedFinishSec: estimate.predictedFinishSec,
+      priorOnlyAbsoluteErrorPercent: Math.abs(priorOnly - target.durationSec) / target.durationSec * 100,
       actualFinishSec: target.durationSec,
       components: estimate.components,
       features: [1, impacts.longRun, impacts.aerobic, impacts.power, impacts.endurance, impacts.trainingLoad],
@@ -544,14 +557,14 @@ function calibrationFromObservations(
     endurance: 1 + (fitted.weights.endurance - 1) * longDistanceTransfer
   };
   const finishTimeAdjustmentPercent = (Math.exp(fitted.biasLogPercent / 100) - 1) * 100;
-  const absoluteErrors = observations.map((observation) =>
-    Math.abs(predictFromPersonalComponents(observation.components, factorWeights, finishTimeAdjustmentPercent) - observation.actualFinishSec) /
-      observation.actualFinishSec * 100
-  );
+  // Only comparable-distance outcomes inform empirical spread; otherwise
+  // rely on the conservative evidence-based default (not a confidence interval).
+  const absoluteErrors = observations.filter(o => o.distanceKm / targetDistanceKm >= 0.7 &&
+    o.distanceKm / targetDistanceKm <= 1.5).map(o => o.priorOnlyAbsoluteErrorPercent);
 
   return {
     sampleCount: observations.length,
-    absoluteErrorPercentile: percentile(absoluteErrors, 0.8),
+    absoluteErrorPercentile: absoluteErrors.length >= 3 ? percentile(absoluteErrors, 0.8) : null,
     finishTimeAdjustmentPercent,
     rawBiasPercent: (Math.exp(weightedLogBias) - 1) * 100,
     strengthPercent: strength * 100,
@@ -585,14 +598,15 @@ function backtestMetrics(entries: PredictionBacktestEntry[], model: "vdot" | "sm
 export function buildPredictionBacktest(
   runs: RunningRecord[],
   _weights: WeightRecord[],
-  options: { runnerProfile?: RunnerProfile | null } = {}
+  options: { runnerProfile?: RunnerProfile | null; referenceDate?: Date } = {}
 ): PredictionBacktestResult {
-  const sortedRuns = [...runs].sort((a, b) => new Date(a.dateTime).getTime() - new Date(b.dateTime).getTime());
+  const asOf = options.referenceDate ?? new Date();
+  const sortedRuns = runs.filter(run => isUsablePredictionRun(run, asOf)).sort((a, b) => new Date(a.dateTime).getTime() - new Date(b.dateTime).getTime());
   const entries: PredictionBacktestEntry[] = [];
   const calibrationObservations = buildPersonalWeightObservations(sortedRuns, options.runnerProfile ?? null);
 
   for (const target of buildBacktestTargets(sortedRuns)) {
-    const priorRuns = sortedRuns.slice(0, target.runIndex);
+    const priorRuns = sortedRuns.slice(0, target.runIndex).filter(run => new Date(run.dateTime).getTime() < new Date(target.run.dateTime).getTime());
     if (priorRuns.length < 3) continue;
     const vdotModel = buildVdotModel(priorRuns);
     const vdotPredictedFinishSec = vdotModel.conservativeVdot
@@ -600,7 +614,7 @@ export function buildPredictionBacktest(
       : null;
     const targetTimeMs = new Date(target.run.dateTime).getTime();
     const calibration = calibrationFromObservations(
-      calibrationObservations.filter((observation) => observation.runIndex < target.runIndex),
+      calibrationObservations.filter((observation) => observation.timeMs < targetTimeMs),
       target.distanceKm,
       Number.isFinite(targetTimeMs) ? targetTimeMs : 0
     );

@@ -17,6 +17,7 @@ import {
   vdotFromPerformance
 } from "./vdot";
 
+export const PREDICTION_MODEL_VERSION = "smart-v7" as const;
 const DAY_MS = 86_400_000;
 
 export type SmartPredictionCalibration = {
@@ -42,7 +43,6 @@ type PerformanceCandidate = {
   weight: number;
   distanceWeight: number;
   daysOld: number;
-  weatherWeight: number;
   role: "pb-or-race" | "fallback";
 };
 
@@ -108,20 +108,16 @@ function effortWeight(score: number | null | undefined): number {
   return clamp(0.5 + (score - 7) * 0.16, 0.5, 1);
 }
 
-function weatherReliability(run: RunningRecord): number {
-  const { temperatureC, humidityPct, aqi } = run.weather;
-  let weight = 1;
-  if (temperatureC !== null) {
-    if (temperatureC >= 32 || temperatureC <= -5) weight *= 0.68;
-    else if (temperatureC >= 27 || temperatureC <= 0) weight *= 0.8;
-    else if (temperatureC >= 23) weight *= 0.9;
-  }
-  if (temperatureC !== null && humidityPct !== null && temperatureC >= 20 && humidityPct >= 80) weight *= 0.88;
-  if (aqi !== null) {
-    if (aqi >= 150) weight *= 0.78;
-    else if (aqi >= 100) weight *= 0.9;
-  }
-  return clamp(weight, 0.5, 1);
+/** Historical weather is context, not a measured exposure: indoor/outdoor, route
+ * and race-day conditions are not currently recorded in the structured schema. */
+function hasWeather(run: RunningRecord): boolean {
+  return !!run.weather && [run.weather.temperatureC, run.weather.humidityPct, run.weather.aqi].some(value => value != null && Number.isFinite(value));
+}
+
+export function isUsablePredictionRun(run: RunningRecord, referenceDate: Date): boolean {
+  const time = runTimeMs(run);
+  return time !== null && time <= referenceDate.getTime() &&
+    Number.isFinite(run.distanceKm) && run.distanceKm > 0 && validRunDuration(run) !== null;
 }
 
 function elevationReliability(run: RunningRecord): number {
@@ -141,32 +137,34 @@ function buildPerformanceCandidates(
   const valid = runs.flatMap((run) => {
     const durationSec = validRunDuration(run);
     const timeMs = runTimeMs(run);
-    if (durationSec === null || timeMs === null || run.distanceKm < 1.45 || timeMs > referenceDate.getTime() + DAY_MS) return [];
+    if (durationSec === null || timeMs === null || run.distanceKm < 1.45 || timeMs > referenceDate.getTime()) return [];
     const vdot = vdotFromPerformance(run.distanceKm, durationSec);
     if (!Number.isFinite(vdot) || vdot <= 0) return [];
     return [{ run, durationSec, timeMs, vdot }];
   });
   const validRunIds = new Set(valid.map(({ run }) => run.id));
   const validRuns = valid.map(({ run }) => run);
+  // An explicit race or time trial below supersedes the standard-distance PB
+  // from that same run; every activity supplies at most one vote.
   const directPerformances = new Map<string, { run: RunningRecord; distanceKm: number; durationSec: number; vdot: number }>();
   for (const personalBest of buildVdotModel(validRuns).personalBests) {
     const sourceRun = validRuns.find((run) => run.id === personalBest.sourceRunId);
     if (!sourceRun) continue;
-    directPerformances.set(`${sourceRun.id}:${personalBest.distanceKm}`, {
+    directPerformances.set(sourceRun.id, {
       run: sourceRun,
       distanceKm: personalBest.distanceKm,
       durationSec: personalBest.estimatedDurationSec,
       vdot: personalBest.vdot
     });
   }
-  for (const run of validRuns.filter((item) => item.performanceType === "race")) {
+  for (const run of validRuns.filter((item) => item.performanceType === "race" || item.performanceType === "time-trial")) {
     const standardPerformance = standardDistancePerformancesForRun(run)
       .filter((performance) => isWithinStandardDistanceTolerance(run.distanceKm, performance.distanceKm))
       .sort((a, b) => Math.abs(a.distanceKm - run.distanceKm) - Math.abs(b.distanceKm - run.distanceKm))[0];
     const distanceKm = standardPerformance?.distanceKm ?? run.distanceKm;
     const durationSec = standardPerformance?.estimatedDurationSec ?? validRunDuration(run);
     if (durationSec === null || distanceKm < 1.5) continue;
-    directPerformances.set(`${run.id}:${distanceKm}`, {
+    directPerformances.set(run.id, {
       run,
       distanceKm,
       durationSec,
@@ -188,7 +186,6 @@ function buildPerformanceCandidates(
     const daysOld = Math.max(0, (referenceDate.getTime() - timeMs) / DAY_MS);
     const recencyWeight = Math.max(0.12, Math.exp(-daysOld / 180));
     const distanceWeight = Math.max(0.15, Math.exp(-1.55 * Math.abs(Math.log(distanceKm / targetDistanceKm))));
-    const weatherWeight = weatherReliability(run);
     const fullSplits = run.splits.filter((split) => split.kind !== "tail");
     const powerCoverage = fullSplits.length > 0
       ? fullSplits.filter((split) => split.powerW > 0).length / fullSplits.length
@@ -205,10 +202,9 @@ function buildPerformanceCandidates(
     return [{
       run,
       projectedFinishSec: predictDurationFromVdot(vdot, targetDistanceKm),
-      weight: recencyWeight * distanceWeight * effortWeight(score) * weatherWeight * powerWeight * cadenceWeight * roleWeight * elevationReliability(run),
+      weight: recencyWeight * distanceWeight * effortWeight(score) * powerWeight * cadenceWeight * roleWeight * elevationReliability(run),
       distanceWeight,
       daysOld,
-      weatherWeight,
       role
     }];
   });
@@ -266,7 +262,7 @@ function buildNearTargetLongRunPrediction(
   const minimumCoverage = targetDistanceKm <= 10 ? 0.7 : targetDistanceKm <= 21.2 ? 0.65 : 0.6;
   const candidates = runs.flatMap((run) => {
     const timeMs = runTimeMs(run);
-    if (timeMs === null || timeMs < cutoff || timeMs > referenceDate.getTime() + DAY_MS) return [];
+    if (timeMs === null || timeMs < cutoff || timeMs > referenceDate.getTime()) return [];
     const coverage = run.distanceKm / targetDistanceKm;
     if (coverage < minimumCoverage || coverage >= 0.98) return [];
 
@@ -315,7 +311,7 @@ function buildNearTargetLongRunPrediction(
       : 0;
     const daysOld = Math.max(0, (referenceDate.getTime() - timeMs) / DAY_MS);
     const recencyWeight = Math.exp(-daysOld / 120);
-    const reliability = weatherReliability(run) * elevationReliability(run);
+    const reliability = elevationReliability(run);
     let blendWeight = clamp((0.18 + coverageQuality * 0.3 + splitQuality * 0.15) * recencyWeight * reliability, 0.12, 0.6);
     if (!splitProfile) blendWeight = Math.min(blendWeight, 0.3);
 
@@ -400,7 +396,7 @@ function enduranceAdjustment(
   const cutoff42 = referenceDate.getTime() - 42 * DAY_MS;
   const recentRuns = runs.filter((run) => {
     const time = runTimeMs(run);
-    return time !== null && time >= cutoff120 && time <= referenceDate.getTime() + DAY_MS;
+    return time !== null && time >= cutoff120 && time <= referenceDate.getTime();
   });
   const longest = recentRuns.reduce((max, run) => Math.max(max, run.distanceKm), 0);
   const coverage = targetDistanceKm > 0 ? longest / targetDistanceKm : 0;
@@ -408,7 +404,7 @@ function enduranceAdjustment(
   const distancePenalty = coverage >= requiredCoverage ? 0 : clamp((requiredCoverage - coverage) * 24, 0, 12);
   const sixWeekDistance = runs.reduce((sum, run) => {
     const time = runTimeMs(run);
-    return time !== null && time >= cutoff42 && time <= referenceDate.getTime() + DAY_MS ? sum + run.distanceKm : sum;
+    return time !== null && time >= cutoff42 && time <= referenceDate.getTime() ? sum + run.distanceKm : sum;
   }, 0);
   const weeklyDistance = sixWeekDistance / 6;
   const volumeEvidence = weeklyVolumeImpact(targetDistanceKm, weeklyDistance);
@@ -442,7 +438,7 @@ function trainingLoadAdjustment(
   let latestRunDays = Number.POSITIVE_INFINITY;
   for (const run of runs) {
     const time = runTimeMs(run);
-    if (time === null || time > referenceDate.getTime() + DAY_MS) continue;
+    if (time === null || time > referenceDate.getTime()) continue;
     const daysOld = Math.max(0, (referenceDate.getTime() - time) / DAY_MS);
     latestRunDays = Math.min(latestRunDays, daysOld);
     const durationMin = (validRunDuration(run) ?? 0) / 60;
@@ -479,10 +475,7 @@ export function buildSmartPrediction(
 ): SmartPredictionSummary | null {
   if (!Number.isFinite(targetDistanceKm) || targetDistanceKm <= 0) return null;
   const referenceDate = options.referenceDate ?? new Date();
-  const usableRuns = runs.filter((run) => {
-    const time = runTimeMs(run);
-    return time !== null && time <= referenceDate.getTime() + DAY_MS;
-  });
+  const usableRuns = runs.filter((run) => isUsablePredictionRun(run, referenceDate));
   const candidates = buildPerformanceCandidates(usableRuns, targetDistanceKm, referenceDate);
   const basePrediction = weightedQuantile(candidates, 0.5);
   if (basePrediction === null) return null;
@@ -539,9 +532,15 @@ export function buildSmartPrediction(
     if (nearTargetLongRun.splitCount >= 6 && nearTargetLongRun.splitCoveragePercent >= 75) confidenceScore += 4;
   }
   confidenceScore += Math.min(12, calibrationCount * 3);
-  if (targetDistanceKm > 21.2 && endurance.coverage < 0.5) {
+  // Evidence caps, not estimated probability of achieving the point time.
+  // Short-only histories must not imply strong half/full marathon evidence.
+  if (latestCandidateDays > 180 || candidates.every(c => c.role === "fallback") ||
+      (targetDistanceKm >= 10 && endurance.coverage < 0.5)) {
     confidenceScore = Math.min(confidenceScore, 44);
   }
+  const hasComparableEffort = comparableCandidates.some(c => c.run.performanceType === "race" ||
+    c.run.performanceType === "time-trial" || (c.run.effortScore ?? 0) >= 8);
+  if (candidates.length < 3 || !hasComparableEffort) confidenceScore = Math.min(confidenceScore, 69);
   confidenceScore = Math.round(clamp(confidenceScore, 0, 100));
   const confidence = confidenceFromScore(confidenceScore);
 
@@ -566,7 +565,7 @@ export function buildSmartPrediction(
     ? predictedFinishSec * options.calibration.absoluteErrorPercentile / 100
     : 0;
   const halfRange = Math.max(predictedFinishSec * defaultRangePercent, sampleSpread, calibratedRange, longRunDisagreement);
-  const weatherDownweighted = candidates.filter((candidate) => candidate.weatherWeight < 0.95).length;
+  const recordedWeather = candidates.filter((candidate) => hasWeather(candidate.run)).length;
   const directCount = candidates.filter((candidate) => candidate.role === "pb-or-race").length;
   const fallbackCount = candidates.filter((candidate) => candidate.role === "fallback").length;
 
@@ -577,7 +576,7 @@ export function buildSmartPrediction(
       impactPercent: 0,
       detail: fallbackCount > 0
         ? `暂无标准距离 PB 或比赛记录，暂用 ${fallbackCount} 条较快记录低权重估算。`
-        : `${directCount} 条 PB/比赛成绩参与，${comparableCandidates.length} 条与目标距离和时效较接近。`
+        : `${directCount} 条 PB/比赛成绩（含计时测试）参与，${comparableCandidates.length} 条与目标距离和时效较接近。`
     },
     {
       key: "long-run",
@@ -633,14 +632,14 @@ export function buildSmartPrediction(
     },
     {
       key: "weather",
-      label: "天气可靠性",
+      label: "历史天气记录",
       impactPercent: 0,
-      detail: weatherDownweighted > 0 ? `${weatherDownweighted} 条高温、高湿或空气质量较差的记录已降低权重。` : "参与预测的记录未触发明显天气降权。"
+      detail: recordedWeather ? `有 ${recordedWeather} 次记录附带天气；缺少室内外及比赛日实际暴露信息，气温、湿度和 AQI 不直接改变本次预测。` : "没有可用的历史天气记录，本次未作天气修正。"
     }
   ];
 
   return {
-    modelVersion: "smart-v6",
+    modelVersion: PREDICTION_MODEL_VERSION,
     predictedFinishSec,
     rangeSec: {
       optimistic: Math.max(60, predictedFinishSec - halfRange),

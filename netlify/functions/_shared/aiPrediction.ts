@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { PREDICTION_MODEL_VERSION } from "../../../shared/smartPrediction";
 import { buildPrediction } from "../../../shared/predictions";
 import { runLocalDate } from "../../../shared/runDates";
 import type {
@@ -76,6 +77,7 @@ export function aiDataFingerprint(
 ): string {
   return sha256({
     version: AI_ANALYSIS_VERSION,
+    baselineVersion: PREDICTION_MODEL_VERSION,
     target,
     secretUpdatedAt,
     customPrompt: customPrompt.trim(),
