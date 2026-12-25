@@ -133,3 +133,38 @@ main.c1-home-shell{--fit-card:#202022;--fit-card-inset:#2a2a2d;--fit-text:#f5f5f
 .c1-home-shell .data-load-error{border-radius:18px;background:#3d2429;color:#f6dadd;border-color:#803e4e}
 @media(min-width:740px){.c1-home-shell .user-actions{right:42px}.c1-home-shell .c1-track{height:min(62svh,560px)}.c1-home-shell .c1-shoe-detail-button{grid-template-columns:170px minmax(0,1fr) 26px}.c1-home-shell .shoe-photo{height:130px}}
 @media(max-width:359px){main.c1-home-shell{padding-inline:12px}.c1-home-shell .c1-inner-header h1{font-size:26px}.c1-home-shell .c1-inner-header{padding-right:49px}.c1-home-shell .pb-card{gap:5px;grid-template-columns:minmax(0,1fr) minmax(0,98px) 24px}.c1-home-shell .pb-card>strong{font-size:20px}.c1-home-shell .fitness-record-detail{margin-left:15px}.c1-home-shell .shoe-card{padding:10px}}
+
+/* Final accessibility audit: a single Fitness green action color, truthful data colors only. */
+main.c1-view-records{--c1-accent:var(--fit-lime)}
+.c1-home-shell .records-page .primary-button,.c1-home-shell .records-page .run-save-bar .primary-button,.c1-home-shell .records-page .screenshot-picker{background:var(--fit-lime)!important;color:#14170d!important;border:0}
+.c1-home-shell .records-page .c1-record-tabs button[aria-pressed=true]{color:#12170b;background:var(--fit-lime)}
+.c1-home-shell .c1-capture button>svg:first-child,.c1-home-shell .records-page .c1-inline-link{color:var(--fit-lime)}
+.c1-home-shell .records-page :is(.screenshot-import-header p,.screenshot-details,.screenshot-details figcaption){color:#c6c6cc}
+.c1-home-shell .records-page .run-save-bar{background:#202022;border-color:#3d3d41}
+.c1-home-shell .vdot-table thead tr:nth-child(2) th{top:var(--vdot-header-height,38px)}
+.c1-home-shell .vdot-table th,.c1-home-shell .vdot-table td{background-clip:padding-box}
+.c1-home-shell .pb-history-drawer,.c1-home-shell .pb-history-list{background:#202022!important;border:0!important;box-shadow:none!important;border-radius:16px}
+.c1-home-shell .pb-history-list{display:grid;gap:8px;padding:6px}
+.c1-home-shell .pb-history-entry{background:#2b2b2e!important;border:1px solid #414144!important;border-radius:14px;box-shadow:none}
+.c1-home-shell .pb-history-badges span{border-color:#65734d;background:#384524;color:#e5f5c5}
+.c1-home-shell .roadmap-line{background:#45454a}
+.c1-home-shell .roadmap-marker b{color:#f5f5f7;font-size:11px}
+.c1-home-shell .roadmap-marker small{color:#bcbcc4;font-size:10px}
+.c1-home-shell .roadmap-marker>i{background:#303030;border-color:var(--fit-lime)}
+.c1-home-shell .backtest-bars>div>i{color:#090a06!important;font-size:12px;font-weight:750;background:#ff567d}
+.c1-home-shell .backtest-bars>div>i.smart-bar{background:#b5f32d}
+.c1-home-shell .backtest-bars>div>span,.c1-home-shell .backtest-bars>p{color:#c8c8ce;font-size:12px}
+.c1-home-shell .backtest-bars>p strong{color:#f5f5f7}
+.c1-home-shell .backtest-latest-row,.c1-home-shell .backtest-history-row{background:#29292d!important;border:0;border-radius:14px;padding:12px;margin:6px 0}
+.c1-home-shell :is(.backtest-latest-row,.backtest-history-row) :is(span,small,p){color:#c9c9d1!important;font-size:12px;line-height:1.45}
+.c1-home-shell :is(.backtest-latest-row,.backtest-history-row) strong{color:#f5f5f7!important;font-size:14px}
+.c1-home-shell .backtest-history-values>div{background:#222225;border-color:#47474d;color:#f5f5f7}
+.c1-home-shell .backtest-history-row .backtest-history-error{color:var(--fit-lime)!important}
+.c1-home-shell .fitness-shoe-help{margin-bottom:10px;scroll-margin-bottom:calc(95px + env(safe-area-inset-bottom))}
+.c1-home-shell .fitness-shoe-help p{padding-bottom:8px;color:#d1d1d7}
+
+.c1-home-shell .profile-menu-trigger .user-avatar{color:#f5f5f7!important;font-size:17px!important;border:1px solid #b7f9d8;background:#303638}
+.c1-home-shell #runner-profile-popover .deepseek-settings-heading>i{background:#39393d;color:#e2e2e6}
+.c1-home-shell #runner-profile-popover .deepseek-settings-heading>i.configured{background:#29421b;color:#b5f32d}
+@media(max-width:739px){.c1-home-shell .c1-track{height:clamp(268px,50svh,510px)}}
+@media(max-height:720px) and (max-width:739px){.c1-home-shell .c1-track{height:46svh}}

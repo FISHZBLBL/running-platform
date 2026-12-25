@@ -1,3 +1,4 @@
+import {createRecognitionSession} from "./ocrSession";
 import {shiftDate} from "./trackMath";
 import {TrackHome} from "./TrackHome";
 import {House,NotebookText,ChartNoAxesColumnIncreasing,Lightbulb,Footprints,ChevronLeft,ChevronRight,Plus,Images,Pencil,Activity,Scale} from "lucide-react";
@@ -940,10 +941,11 @@ async function readWorkoutImages(files: File[], report: (index: number) => void,
           const supplements:string[]=[];
           try {
             for (const canvas of await createOverviewMetricCanvases(file,page.text)) {
+              if(!stillCurrent()) break;
               const recovered=buildOverviewMetricSupplement(page.text,await read(canvas));
               if (recovered) supplements.push(recovered);
             }
-            if (/耗能|努力程度/.test(page.text) && !extractRunDraftFromOcrText(page.text).effortScore) {
+            if (stillCurrent() && /耗能|努力程度/.test(page.text) && !extractRunDraftFromOcrText(page.text).effortScore) {
               const score=await read(await createEffortScoreCanvas(file),true);
               if (/^[1-9]$|^10$/.test(score)) supplements.push(`耗能评分 ${score}`);
             }
@@ -3284,6 +3286,17 @@ function VdotPage({ runs }: { runs: RunningRecord[] }) {
   const range = model.range;
   const [openPbKey, setOpenPbKey] = useState<string | null>(null);
   const [showTable, setShowTable] = useState(false);
+  const vdotScroll = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showTable) return;
+    const el=vdotScroll.current, row=el?.querySelector("thead tr:first-child");
+    if(!el || !row) return;
+    const measure=()=>el.style.setProperty("--vdot-header-height", row.getBoundingClientRect().height+"px");
+    measure();
+    const observer=typeof ResizeObserver!=="undefined"?new ResizeObserver(measure):null;
+    observer?.observe(row);
+    return ()=>observer?.disconnect();
+  },[showTable]);
 
   return (
     <section className="vdot-page">
@@ -3383,7 +3396,7 @@ function VdotPage({ runs }: { runs: RunningRecord[] }) {
         <button type="button" className="ghost-button c1-flow-control" aria-expanded={showTable} aria-controls="vdot-complete-table" onClick={() => setShowTable(!showTable)}>
           {showTable ? "收起完整 VDOT 表" : "查看完整 VDOT 表"}
         </button>
-        <div className="vdot-table-wrap" id="vdot-complete-table" hidden={!showTable}>{showTable && (
+        <div className="vdot-table-wrap" ref={vdotScroll} id="vdot-complete-table" hidden={!showTable}>{showTable && (
           <table className="vdot-table">
             <thead>
               <tr>
@@ -3460,7 +3473,7 @@ function RunForm({
   const [importReport, setImportReport] = useState<ReturnType<typeof buildImportBatch> | null>(null);
   const [importConflicts, setImportConflicts] = useState<ReturnType<typeof buildImportBatch>["conflicts"]>([]);
   const [progress, setProgress] = useState("");
-  const requestId = useRef(0);
+  const recognitionSession = useRef(createRecognitionSession()).current;
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const editedDate = useRef(false);
@@ -3472,7 +3485,7 @@ function RunForm({
     setDraft(editingRun ? draftFromRun(editingRun) : newRunDraft());
     setFiles([]);
     setRecognizedText("");
-    requestId.current += 1;
+    recognitionSession.invalidate();
     editedDate.current = false;
     setImportBusy(false); setImportPages([]); setImportReport(null); setImportConflicts([]); setProgress(""); setMessage("");
     setMobileSections({
@@ -3480,7 +3493,7 @@ function RunForm({
       environment: Boolean(editingRun),
       notes: Boolean(editingRun)
     });
-    return () => { requestId.current += 1; };
+    return () => { recognitionSession.invalidate(); };
   }, [editingRun]);
 
   useEffect(() => {
@@ -3686,20 +3699,20 @@ function RunForm({
   }
 
   async function importScreenshots(selected: File[]) {
-    const token=++requestId.current;
+    const isCurrent=recognitionSession.begin();
     setAttachImages(true); setFiles(selected); setRecognizedText(""); setImportPages([]); setImportReport(null); setImportConflicts([]); setMessage(""); setProgress("");
     if (!selected.length) {setImportBusy(false);return;}
     setImportBusy(true);
     try {
-      const pages=await readWorkoutImages(selected, i=>{if(requestId.current===token)setProgress(`正在识别第 ${i+1} / ${selected.length} 张`)}, ()=>requestId.current===token);
-      if (requestId.current!==token) return;
+      const pages=await readWorkoutImages(selected, i=>{if(isCurrent())setProgress(`正在识别第 ${i+1} / ${selected.length} 张`)}, ()=>isCurrent());
+      if (!isCurrent()) return;
       setImportPages(pages);
       setRecognizedText(pages.map(p=>`${p.name}\n${p.text||p.error||"未识别到文字"}`).join("\n\n"));
       applyRecognition(pages);
     } catch {
-      if (requestId.current===token) setMessage("未能完成识别，已保留表单。可重新选择图片或手动录入。");
+      if (isCurrent()) setMessage("未能完成识别，已保留表单。可重新选择图片或手动录入。");
     } finally {
-      if(requestId.current===token) {setImportBusy(false);setProgress("");}
+      if(isCurrent()) {setImportBusy(false);setProgress("");}
     }
   }
 
@@ -4209,7 +4222,7 @@ function ShoeLibrary({
         {shoes.length === 0 && <div className="empty-shoes">添加第一双跑鞋后，这里会显示它的照片、名称和累计里程。</div>}
       </section>
       <p className="c1-footnote">里程随关联的跑步记录更新</p>
-      <details className="c1-disclosure"><summary>如何关联跑鞋</summary><p>在记跑步或编辑跑步记录时选择跑鞋，保存后该次距离自动计入鞋库。</p></details>
+      <details className="c1-disclosure fitness-shoe-help" onToggle={e=>{if(e.currentTarget.open){const el=e.currentTarget;requestAnimationFrame(()=>el.scrollIntoView({block:"nearest",behavior:"auto"}));}}}><summary>如何关联跑鞋</summary><p>在记跑步或编辑跑步记录时选择跑鞋，保存后该次距离自动计入鞋库。</p></details>
     </section>
   );
 }
@@ -4277,11 +4290,7 @@ function WeightForm({
           <p className="eyebrow">Weight Entry</p>
           <h2 id="record-weight" className="record-focus-target" tabIndex={-1}>{editingWeight ? "编辑体重记录" : "体重记录"}</h2>
         </div>
-        {editingWeight && (
-          <button type="button" className="ghost-button" onClick={onCancelEdit} disabled={busy}>
-            取消编辑
-          </button>
-        )}
+        <button type="button" className="ghost-button" onClick={onCancelEdit} disabled={busy}>{editingWeight?"取消编辑":"取消录入"}</button>
       </div>
       <form className="data-form compact" onSubmit={submit}>
         <label>
@@ -4350,7 +4359,7 @@ function WeeklyHistory({selectedRun,onSelectRun,runs,weights,onRun,onWeight,onAd
  const today=calendarDateFromDateTime(new Date().toISOString());
  const week=buildWeekSummary([],shiftDate(today,offset*7));
  const start=week.days[0].date,end=week.days[6].date;
- useEffect(()=>{if(!selectedRun)return;const run=runs.find(r=>r.id===selectedRun);if(!run)return;const d=runLocalDate(run); const delta=Math.floor((Date.parse(d)-Date.parse(today))/604800000);const selectedWeek=buildWeekSummary([],d).days[0].date;const currentWeek=buildWeekSummary([],today).days[0].date;const weekOffset=Math.round((Date.parse(selectedWeek)-Date.parse(currentWeek))/604800000);if(d<start||d>end||filter==="weight"||(day&&day!==d)){setOffset(Math.min(0,weekOffset));setDay(null);setFilter("all");}},[selectedRun]);
+ useEffect(()=>{if(!selectedRun)return;const run=runs.find(r=>r.id===selectedRun);if(!run)return;const d=runLocalDate(run); const selectedWeek=buildWeekSummary([],d).days[0].date;const currentWeek=buildWeekSummary([],today).days[0].date;const weekOffset=Math.round((Date.parse(selectedWeek)-Date.parse(currentWeek))/604800000);if(d<start||d>end||filter==="weight"||(day&&day!==d)){setOffset(Math.min(0,weekOffset));setDay(null);setFilter("all");}},[selectedRun]);
  const dates=week.days.map(d=>d.date).filter(d=>!day||d===day).reverse();
  const short=(d:string)=>d.slice(5).replace("-",".");
  const count=dates.reduce((n,d)=>n+(filter!=="weight"?runs.filter(r=>runLocalDate(r)===d).length:0)+(filter!=="run"?weights.filter(w=>w.date===d).length:0),0);
@@ -4605,6 +4614,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     if (view === "records") {
       setRecordPane("record-history");
       setRecordsVisited(true);
+      setEditingRun(null);setEditingWeight(null);
     }
     setRecordFocus(null);
     setActiveView(view);
@@ -4617,6 +4627,8 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
   }
   function goToRecord(id: RecordPane, screenshot = false) {
     if(activeView==="records" && recordPane==="record-history")historyScroll.current=window.scrollY;
+    if(id!=="record-weight"){setEditingWeight(null);setWeightSaveError("");}
+    if(id!=="record-run")setEditingRun(null);
     setRecordsVisited(true);
     setActiveView("records");
     setRecordPane(id);
@@ -5300,7 +5312,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
             {activeView==="records" && recordPane === "record-run" && <RunForm runs={runs} shoes={shoes} editingRun={editingRun} onCancelEdit={()=>{setEditingRun(null);returnToHistory();}} onSaved={saveRunAndShow} />}
           </div>
           <div className="c1-record-pane" hidden={recordPane !== "record-weight"}>
-              <WeightForm
+              {activeView==="records" && recordPane==="record-weight" && <WeightForm
                 weights={weights}
                 editingWeight={editingWeight}
                 onCancelEdit={() => {setEditingWeight(null);returnToHistory();}}
@@ -5311,7 +5323,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
                   setWeights(result.weights);
                   if (editingWeight && !result.weights.some((weight) => weight.date === editingWeight.date)) setEditingWeight(null);
                 }}
-              />
+              />}
           </div>
           <div className="c1-record-pane" hidden={recordPane !== "record-overview"}>
             <RecordOverview runs={runs} weights={weights} shoes={shoes} loading={loading} loaded={loadedResources} />
