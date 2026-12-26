@@ -943,7 +943,7 @@ function boundedTooltipPosition(point: number[], _params: unknown, _dom: unknown
 }
 
 function isErrorMessage(message: string): boolean {
-  return /失败|错误|无效|不能|超过|不足|请填写|请先|请输入|请选|不存在|已存在|尚未|无法|异常|拒绝|重试|冲突|未保存/.test(message);
+  return /失败|错误|无效|不能|超过|不足|请填写|请先|请输入|请选|不存在|已存在|尚未|无法|异常|拒绝|重试|冲突|未保存|需为|需在|大于 0|补齐/.test(message);
 }
 
 const CHART_COLORS = {

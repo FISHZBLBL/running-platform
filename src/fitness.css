@@ -498,6 +498,43 @@ main.c1-view-records{--c1-accent:var(--fit-lime)}
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
+.c1-home-shell .fitness-record-detail-actions button {
+  grid-column: auto;
+  min-width: 0;
+}
+/* Prediction control panel: keep distance tabs on their own row below header so the avatar never overlaps them on desktop. */
+.c1-home-shell .prediction-control-panel {
+  display: block;
+}
+.c1-home-shell .prediction-control-panel > .panel-heading {
+  min-height: 75px;
+  margin: 0;
+  padding: 24px 48px 15px 0;
+  border-bottom: 1px solid var(--c1-line);
+  align-items: center;
+}
+.c1-home-shell .prediction-backtest-sheet .compact-heading {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.c1-home-shell .prediction-backtest-sheet .backtest-heading-toggle {
+  max-width: 100%;
+  white-space: normal;
+  padding: 6px 10px;
+}
+/* Desktop hides .desktop-logout-button, so keep profile modal logout visible at all viewport widths. */
+.c1-home-shell #runner-profile-popover .profile-logout-action {
+  display: inline-flex;
+  width: 100%;
+}
+.c1-home-shell #runner-profile-popover a.nav-icon-credit {
+  color: var(--fit-cyan);
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  width: fit-content;
+  text-underline-offset: 4px;
+}
 @media (max-width: 760px) {
   .c1-home-shell .history-columns {
     display: grid;
