@@ -6,7 +6,8 @@ import {predictionPresets, displayedTarget} from "./predictionDistance";
 import "./prediction-distance.css";
 import {shiftDate} from "./trackMath";
 import {TrackHome} from "./TrackHome";
-import {House,CalendarDays,Gauge,ChartNoAxesCombined,Footprints,ChevronLeft,ChevronRight,Plus,Activity,Scale} from "lucide-react";
+import {GlassNav} from "./GlassNav";
+import {ChevronLeft,ChevronRight,Plus,Activity,Scale} from "lucide-react";
 import type * as echarts from "echarts";
 import { Component, Fragment, createContext, useContext, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "./api";
@@ -3142,6 +3143,7 @@ function RunnerProfileMenu({
           </label>
           <button className="primary-button" disabled={busy || !profileLoaded}>{busy ? "保存中..." : "保存个人资料"}</button>
           {!profileLoaded && <p className="form-message profile-message">个人资料尚未成功加载，请先重试加载。</p>}
+          <a className="nav-icon-credit" href="/nav-icon-credits.html" target="_blank" rel="noopener noreferrer">图标署名</a>
           <button type="button" className="ghost-button profile-logout-action" onClick={onLogout}>退出账户</button>
           {message && <p className="form-message profile-message">{message}</p>}
         </form>
@@ -5085,53 +5087,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
             </span>
             <h1>RUNNING PLATFORM</h1>
           </div>
-          <nav className="view-tabs" aria-label="页面切换">
-            <button
-              type="button"
-              className={activeView === "home" ? "active" : ""}
-              onClick={() => switchView("home")}
-              aria-current={activeView === "home" ? "page" : undefined}
-            >
-              <House aria-hidden="true"/>
-              主页
-            </button>
-            <button
-              type="button"
-              className={activeView === "records" ? "active" : ""}
-              onClick={() => switchView("records")}
-              aria-current={activeView === "records" ? "page" : undefined}
-            >
-              <CalendarDays aria-hidden="true"/>
-              记录
-            </button>
-            <button
-              type="button"
-              className={activeView === "vdot" ? "active" : ""}
-              onClick={() => switchView("vdot")}
-              aria-current={activeView === "vdot" ? "page" : undefined}
-            >
-              <Gauge aria-hidden="true"/>
-              跑力值
-            </button>
-            <button
-              type="button"
-              className={activeView === "prediction" ? "active" : ""}
-              onClick={() => switchView("prediction")}
-              aria-current={activeView === "prediction" ? "page" : undefined}
-            >
-              <ChartNoAxesCombined aria-hidden="true"/>
-              预测建议
-            </button>
-            <button
-              type="button"
-              className={activeView === "shoes" ? "active" : ""}
-              onClick={() => switchView("shoes")}
-              aria-current={activeView === "shoes" ? "page" : undefined}
-            >
-              <Footprints aria-hidden="true"/>
-              鞋库
-            </button>
-          </nav>
+          <GlassNav active={activeView} onSelect={switchView}/>
         </div>
         <div className="user-actions">
           <RunnerProfileMenu
