@@ -61,18 +61,20 @@ export function ShoePhoto({src,alt,original,cache,className}:{
   const [loaded,setLoaded]=useState<HTMLImageElement|null>(null);
   const [view,setView]=useState<{key:string;url:string}|null>(null);
   const [broken,setBroken]=useState(false);
+  const [fallbackKey,setFallbackKey]=useState<string|null>(null);
   useEffect(()=>{
     if(!loaded||original)return;
     let live=true,url="";
     void cache.get(src,loaded).then(blob=>{
-      if(!blob||!live)return;
+      if(!live)return;
+      if(!blob){setFallbackKey(src);return;}
       url=URL.createObjectURL(blob);setView({key:src,url});
     }).catch(()=>{});
-    return ()=>{live=false;if(url)URL.revokeObjectURL(url);setView(null);};
+    return ()=>{live=false;if(url)URL.revokeObjectURL(url);setView(null);setFallbackKey(null);};
   },[src,loaded,original,cache]);
   if(broken)return <span className="shoe-image-missing" role="img" aria-label={alt+"，图片无法显示"}>暂无图片</span>;
   const derived=!original&&view?.key===src?view.url:"";
-  return <img className={"shoe-product-image "+(className??"")} data-shoe-view={derived?"cutout":"original"}
+  return <img className={"shoe-product-image "+(className??"")} data-shoe-view={derived?"cutout":!original&&fallbackKey===src?"fallback":"original"}
     alt={alt} src={derived||src} decoding="async" loading={className?"eager":"lazy"}
     onLoad={e=>{if(!derived)setLoaded(e.currentTarget);}} onError={()=>{if(derived){setView(null);}else setBroken(true);}}/>;
 }

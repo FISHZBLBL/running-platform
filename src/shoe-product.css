@@ -25,3 +25,10 @@
 .c1-home-shell .shoe-form .shoe-file-control:has(input:focus-visible){
   outline:2px solid var(--fit-lime,#b5f32d);outline-offset:2px
 }
+
+/* A photo which cannot be separated safely is kept intact. Lower display
+   luminance slightly so a light studio photo does not flare on dark cards.
+   Do not apply this to a user-selected original or a successful cutout. */
+.c1-home-shell .shoe-photo img.shoe-product-image[data-shoe-view="fallback"] {
+  filter:brightness(.80) contrast(.96);
+}

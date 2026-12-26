@@ -36,6 +36,39 @@ export function shoeMatte(rgba: Uint8ClampedArray, width: number, height: number
     if(x>0)add(i-1); if(x<width-1)add(i+1); if(i>=width)add(i-width); if(i<n-width)add(i+width);
   }
   if(tail<n*.12||n-tail<n*.035) return null;
+  // A neutral studio background can have a few disconnected low-contrast
+  // compression specks. Find the dominant enclosed silhouette, but only
+  // discard tiny, weak detached components. Any separate strong content or
+  // genuinely touching object makes the mask ambiguous and keeps the original.
+  const visited=new Uint8Array(n), groups:{start:number;end:number;strong:number}[]=[];
+  let filled=0;
+  for(let i=0;i<n;i++){
+    if(marked[i]||visited[i])continue;
+    const start=filled;
+    let strong=0;
+    queue[filled++]=i;visited[i]=1;
+    const visit=(j:number)=>{if(!marked[j]&&!visited[j]){visited[j]=1;queue[filled++]=j;}};
+    for(let q=start;q<filled;q++){
+      const j=queue[q], x=j%width;
+      if(dist[j]>=32)strong++;
+      if(x>0)visit(j-1);if(x<width-1)visit(j+1);
+      if(j>=width)visit(j-width);if(j<n-width)visit(j+width);
+    }
+    groups.push({start,end:filled,strong});
+  }
+  if(groups.length>1){
+    const main=groups.reduce((a,b)=>a.end-a.start>=b.end-b.start?a:b);
+    let specks=0;
+    for(const g of groups){
+      if(g===main)continue;
+      const count=g.end-g.start;
+      if(g.strong||count>Math.max(2,n*.0015))return null;
+      specks+=count;
+    }
+    if(specks>n*.005)return null;
+    for(const g of groups)if(g!==main)for(let k=g.start;k<g.end;k++)marked[queue[k]]=1;
+    tail+=specks;
+  }
   let x0=width,y0=height,x1=0,y1=0,strong=0;
   for(let i=0;i<n;i++) if(!marked[i]){
     const x=i%width,y=Math.floor(i/width);

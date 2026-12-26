@@ -23,6 +23,15 @@ describe("local shoe display matte",()=>{
  it("requires clear foreground when near-white shoes blend in",()=>expect(shoeMatte(make(255,250),W,H)).toBeNull());
  it("rejects a touching silhouette",()=>{const s=make();for(let x=0;x<15;x++)for(let y=26;y<40;y++)s.set([40,40,40,255],4*(y*W+x));expect(shoeMatte(s,W,H)).toBeNull();});
  it("keeps already-transparent and dark-background photos",()=>{const s=make();s[3]=0;expect(shoeMatte(s,W,H)).toBeNull();expect(shoeMatte(make(18),W,H)).toBeNull();});
+ it("tolerates tiny detached light studio artifacts without touching the source",()=>{
+   const s=make();s.set([243,243,243,255],4*(W+0));s.set([240,240,240,255],4*(W*5+2));
+   const original=s.slice(),r=shoeMatte(s,W,H)!;
+   expect(r).not.toBeNull();expect(r.pixels[4*(W+0)+3]).toBe(0);
+   expect(r.pixels[4*(32*W+40)+3]).toBe(255);expect(s).toEqual(original);
+ });
+ it("retains an original when detached strong content is present",()=>{
+   const s=make();s.set([110,110,110,255],4*(W*4+4));expect(shoeMatte(s,W,H)).toBeNull();
+ });
  it("rejects complex borders, invalid data and over-budget inputs",()=>{const s=make();for(let x=0;x<W;x+=2)s[x*4]=40;
   expect(shoeMatte(s,W,H)).toBeNull();expect(shoeMatte(s,0,0)).toBeNull();expect(shoeMatte(s,10000,10000)).toBeNull();});
 });
