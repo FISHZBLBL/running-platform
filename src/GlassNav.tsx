@@ -1,6 +1,6 @@
 import {useEffect,useLayoutEffect,useRef,useState,type CSSProperties,type PointerEvent as ReactPointer} from "react";
 import {NavIcon} from "./NavIcon";
-import {createOptics} from "./navOptics";
+import {backdropRays,createOptics} from "./navOptics";
 
 const tabs=[["home","主页"],["records","记录"],["vdot","跑力值"],["prediction","预测建议"],["shoes","鞋库"]] as const;
 type Page=(typeof tabs)[number][0];
@@ -75,7 +75,19 @@ export function GlassNav({active,onSelect}:{active:Page;onSelect:(page:Page)=>vo
       <defs>
         <filter id="nav-surface" x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
           <feImage x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="surface"/>
-          <feDisplacementMap in="SourceGraphic" in2="surface" xChannelSelector="R" yChannelSelector="G" scale="18"/>
+          <feDisplacementMap in="SourceGraphic" in2="surface" xChannelSelector="R" yChannelSelector="G" scale={backdropRays.green} result="base"/>
+          <feDisplacementMap in="SourceGraphic" in2="surface" xChannelSelector="R" yChannelSelector="G" scale={backdropRays.red} result="near"/>
+          <feDisplacementMap in="SourceGraphic" in2="surface" xChannelSelector="R" yChannelSelector="G" scale={backdropRays.blue} result="far"/>
+          {/* Recombine disjoint channels, then mix only at the curved rim.
+              The central region retains the original full-colour sample. */}
+          <feColorMatrix in="near" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="red"/>
+          <feColorMatrix in="base" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="green"/>
+          <feColorMatrix in="far" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="blue"/>
+          <feBlend in="red" in2="green" mode="screen" result="rg"/>
+          <feBlend in="rg" in2="blue" mode="screen" result="spectrum"/>
+          <feColorMatrix in="surface" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 1 0 0" result="rim"/>
+          <feComposite in="spectrum" in2="rim" operator="in" result="fringe"/>
+          <feComposite in="fringe" in2="base" operator="over"/>
         </filter>
       </defs>
     </svg>
