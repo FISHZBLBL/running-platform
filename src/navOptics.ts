@@ -151,6 +151,7 @@ export function createOptics(nav: HTMLElement) {
   const canvas = nav.querySelector("canvas")!;
   const buttons = [...nav.querySelectorAll("button")];
   let frame = 0, release = 0, slow = 0, disabled = false;
+  let tapTimer = 0, contact = 0;
   let geometry: ReturnType<typeof prepare> | undefined;
   let source: ImageData | undefined, selected = -1;
 
@@ -172,10 +173,13 @@ export function createOptics(nav: HTMLElement) {
 
   function clear() {
     cancelAnimationFrame(frame);
+    window.clearTimeout(tapTimer);
+    tapTimer = contact = 0;
     frame = release = 0;
     selected = -1;
     source = undefined;
     nav.removeAttribute("data-refracting");
+    nav.removeAttribute("data-pressed");
   }
   function draw() {
     frame = 0;
@@ -184,6 +188,8 @@ export function createOptics(nav: HTMLElement) {
     const power = release ? 1 - smooth((start - release) / 180) : 1;
     if (!power) return clear();
     try {
+      // Interrupt an unfinished return before reading the new lens position.
+      if (!release && !nav.hasAttribute("data-pressed")) nav.dataset.pressed = "";
       const bounds = nav.getBoundingClientRect(), lens = getComputedStyle(nav, "::before");
       if (!geometry || canvas.width !== Math.round(bounds.width * scale) || canvas.height !== Math.round(bounds.height * scale)) {
         geometry = prepare(bounds, lens);
@@ -214,27 +220,34 @@ export function createOptics(nav: HTMLElement) {
     if (!frame && !disabled && !prefs.matches) frame = requestAnimationFrame(draw);
   }
   function disable() { disabled = true; clear(); }
-  // Prepare the two small buffers between contact and crossing the horizontal
-  // threshold. No frame loop runs while the finger or the bar is stationary.
-  function warm() {
-    if (geometry || disabled || prefs.matches || document.hidden) return;
-    try {
-      geometry = prepare(nav.getBoundingClientRect(), getComputedStyle(nav, "::before"));
-    } catch { disable(); }
+  function settle(tap = false) {
+    window.clearTimeout(tapTimer);
+    if (disabled || prefs.matches || document.hidden) return clear();
+    // A tap may finish before the first frame. Keep the press visible briefly
+    // without a paint loop. A new contact always supersedes this timeout.
+    const remaining = contact + 115 - performance.now();
+    contact = 0;
+    if (tap && remaining > 0) {
+      tapTimer = window.setTimeout(settle, remaining);
+      return;
+    }
+    if (!nav.hasAttribute("data-refracting")) return clear();
+    nav.removeAttribute("data-pressed");
+    release = performance.now();
+    schedule();
   }
   prefs.addEventListener?.("change", clear);
-  nav.addEventListener("pointerdown", warm, {passive:true});
   canvas.addEventListener("contextlost", disable);
   return {
-    move() { release = 0; schedule(); },
-    settle() {
-      if (!nav.hasAttribute("data-refracting") || document.hidden) return clear();
-      release = performance.now();
+    move() {
+      window.clearTimeout(tapTimer);
+      if (!contact) contact = performance.now();
+      release = 0;
       schedule();
     },
+    settle,
     dispose() {
       prefs.removeEventListener?.("change", clear);
-      nav.removeEventListener("pointerdown", warm);
       canvas.removeEventListener("contextlost", disable);
       clear();
     }

@@ -29,16 +29,33 @@ try{for(const [width,height] of [[390,844],[320,568],[390,500]]){
  const start=(i)=>touch('touchStart',[[x(i),y]]),mv=(i)=>touch('touchMove',[[x(i),y]]),end=()=>touch('touchEnd');
  const refracts=()=>nav.evaluate(n=>n.hasAttribute('data-refracting'));
  const idle=async()=>{const count=await page.evaluate(()=>window.navPaints);await page.waitForTimeout(300);assert.equal(await page.evaluate(()=>window.navPaints),count)};
+ const resting=async()=>{
+   await page.waitForSelector('nav.view-tabs:not([data-refracting]):not([data-pressed])',{timeout:1200});
+   assert.deepEqual(await nav.evaluate(n=>{
+     const lens=getComputedStyle(n,'::before'),selection=getComputedStyle(n.querySelector('.nav-selection'));
+     return [lens.visibility,lens.opacity,lens.backdropFilter,selection.opacity,getComputedStyle(n.querySelector('canvas')).display];
+   }),['hidden','0','none','1','none']);
+   await idle();
+ };
  assert.equal(await page.title(),'Running Platform');
  assert.equal(await page.locator('vite-error-overlay').count(),0);
  assert.equal(await nav.getByRole('button').count(),5);
- await start(0);await mv(.34);await page.waitForSelector('.view-tabs[data-refracting]',{timeout:2000});
+ await resting();assert.equal(await page.evaluate(()=>window.navPaints),0);
+ await start(0);await page.waitForSelector('.view-tabs[data-pressed][data-refracting]',{timeout:2000});
+ await idle();assert.equal(await current(),'主页');
+ await mv(.34);await page.waitForSelector('.view-tabs[data-dragging]',{timeout:2000});
+ await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
  const firstInk=await nav.locator('canvas').evaluate(c=>c.toDataURL());
  await mv(.48);await page.waitForTimeout(100);
  assert.notEqual(await nav.locator('canvas').evaluate(c=>c.toDataURL()),firstInk,'same selection, different lens positions');
  assert.equal(await current(),'主页');assert.equal(await nav.locator('[data-lit]').innerText(),'主页');
  await idle();await touch('touchCancel');await page.waitForTimeout(400);
- assert.equal(await refracts(),false);await idle();
+ assert.equal(await refracts(),false);await resting();
+ const selectedColor=await btn.first().evaluate(b=>getComputedStyle(b).color);
+ await start(3);await page.waitForSelector('.view-tabs[data-pressed]',{timeout:1200});
+ assert.equal(await current(),'主页');assert.equal(await nav.locator('[data-lit]').innerText(),'预测建议');
+ assert.equal(await btn.nth(3).evaluate(b=>getComputedStyle(b).color),selectedColor);
+ await touch('touchCancel');await resting();assert.equal(await nav.locator('[data-lit]').innerText(),'主页');
  async function captured(n){await page.screenshot({path:path.join(out,'frame-'+String(n).padStart(2,'0')+'.png')})}
  if(width===390&&height===844){await page.waitForTimeout(450);await captured(0);await page.screenshot({path:path.join(out,'home.png')})}
  if(width===390&&height===500){
@@ -59,6 +76,7 @@ try{for(const [width,height] of [[390,844],[320,568],[390,500]]){
  await start(2);await page.waitForTimeout(620);await end();assert.equal(await current(),'鞋库');
  await start(4);await touch('touchStart',[[x(4),y,1],[x(2),y,2]]);await touch('touchMove',[[x(1),y,1],[x(2),y,2]]);await end();assert.equal(await current(),'鞋库');
  await start(1);await end();assert.equal(await current(),'记录');
+ await page.waitForSelector('.view-tabs[data-pressed]',{timeout:1000});await resting();
  if(width===390&&height===844){
    await btn.nth(3).click();await page.waitForTimeout(400);
    await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
@@ -74,11 +92,12 @@ try{for(const [width,height] of [[390,844],[320,568],[390,500]]){
  await start(1);await mv(3);await end();await page.waitForTimeout(120); assert.equal(confirms.length,1);assert.equal(await current(),'记录');assert.equal(await distance.inputValue(),'3.4');assert.equal(await nav.locator('[data-lit=true]').innerText(),'记录');
  allow=true;await start(1);await mv(3);await end();await page.waitForFunction(()=>document.querySelector('nav.view-tabs [aria-current=page]').textContent==='预测建议');assert.equal(confirms.length,2);
  await btn.nth(2).focus();await page.keyboard.press('Enter');assert.equal(await current(),'跑力值');await page.keyboard.press('Tab');await page.keyboard.press('Space');assert.equal(await current(),'预测建议');
- await page.touchscreen.tap(x(0),y);await page.touchscreen.tap(x(4),y);assert.equal(await current(),'鞋库');
+ await page.touchscreen.tap(x(0),y);await page.touchscreen.tap(x(4),y);assert.equal(await current(),'鞋库');await resting();
  await page.emulateMedia({reducedMotion:'reduce'});assert.ok(parseFloat(await nav.evaluate(n=>getComputedStyle(n,'::before').transitionDuration))<.001);
  for(const media of [{reducedMotion:'reduce'},{reducedMotion:'no-preference',forcedColors:'active'}]){
    await page.emulateMedia(media);await start(4);await mv(2.5);await page.waitForTimeout(80);
    assert.equal(await refracts(),false);assert.equal(await btn.first().evaluate(b=>getComputedStyle(b).opacity),'1');
+   assert.equal(await nav.evaluate(n=>getComputedStyle(n,'::before').visibility),'hidden');
    await touch('touchCancel');assert.equal(await current(),'鞋库');
  }
  await page.emulateMedia({forcedColors:'none'});

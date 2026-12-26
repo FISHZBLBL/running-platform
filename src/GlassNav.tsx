@@ -11,11 +11,11 @@ export function GlassNav({active,onSelect}:{active:Page;onSelect:(page:Page)=>vo
   const [hover,setHover]=useState<number|null>(null);
   const optics=useRef<ReturnType<typeof createOptics>>();
   const index=tabs.findIndex(([p])=>p===active);
-  function reset(){
+  function reset(tap=false){
     press.current=null;
     nav.current?.style.removeProperty("--glass-position");
     nav.current?.removeAttribute("data-dragging");
-    optics.current?.settle();
+    optics.current?.settle(tap);
     setHover(null);
   }
   function cancel(){if(press.current)blocked.current=true;reset();}
@@ -39,8 +39,12 @@ export function GlassNav({active,onSelect}:{active:Page;onSelect:(page:Page)=>vo
     const b=buttons[0].getBoundingClientRect(), next=buttons[1].getBoundingClientRect();
     if(!b.width)return;
     press.current={id:e.pointerId,x:e.clientX,y:e.clientY,at:performance.now(),first:b.x+b.width/2,step:next.x-b.x,drag:false};
+    const target=Math.round(clamp((e.clientX-b.x-b.width/2)/(next.x-b.x)));
+    e.currentTarget.style.setProperty("--glass-position",String(target));
+    setHover(target);
+    optics.current?.move();
     // Preserve native tap targeting. Capture the original button, not the nav.
-    (e.target as HTMLElement).closest("button")?.setPointerCapture(e.pointerId);
+    ((e.target as Element).closest("button")??e.currentTarget).setPointerCapture(e.pointerId);
   }
   function move(e:ReactPointer<HTMLElement>){
     const p=press.current;if(!p||p.id!==e.pointerId)return;
@@ -62,7 +66,7 @@ export function GlassNav({active,onSelect}:{active:Page;onSelect:(page:Page)=>vo
     const p=press.current;if(!p||p.id!==e.pointerId)return;
     if(!p.drag&&performance.now()-p.at>550)blocked.current=true;
     const next=Math.round(clamp((e.clientX-p.first)/p.step));
-    reset();
+    reset(!p.drag&&!blocked.current);
     if(p.drag&&next!==index)onSelect(tabs[next][0]);
   }
   return <nav ref={nav} className="view-tabs" aria-label="页面切换" style={{"--glass-tab-index":index} as CSSProperties}
@@ -70,6 +74,7 @@ export function GlassNav({active,onSelect}:{active:Page;onSelect:(page:Page)=>vo
     onLostPointerCapture={e=>{if(press.current?.id===e.pointerId)cancel()}}
     onContextMenu={e=>{e.preventDefault();cancel()}}
     onClickCapture={e=>{if(e.detail!==0&&blocked.current){e.preventDefault();e.stopPropagation()}}}>
+    <span className="nav-selection" aria-hidden="true"/>
     <canvas aria-hidden="true"/>
     <svg className="nav-optics" aria-hidden="true" focusable="false" width="0" height="0">
       <defs>
