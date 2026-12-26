@@ -1,6 +1,9 @@
 /* Shared C1 design tokens: accessible muted text and energetic, restrained accents. */
 body:has(.c1-home-shell),html:has(.c1-home-shell){scrollbar-color:#46464a #09090a;scrollbar-width:thin;background:#000; color-scheme:dark}
 html:has(.c1-home-shell)::-webkit-scrollbar{width:7px;height:7px;background:#09090a}html:has(.c1-home-shell)::-webkit-scrollbar-thumb{background:#46464a;border-radius:7px}
+/* Keep the records viewport stable as the summary expands; wheel/touch scrolling stays native. */
+html:has(.c1-home-shell.c1-view-records){scrollbar-width:none}
+html:has(.c1-home-shell.c1-view-records)::-webkit-scrollbar{width:0;height:0}
 main.c1-home-shell{--surface:#101012;--surface-soft:#141416;--surface-strong:#161618;--canvas:#000;--ink:#ebebef;--ink-strong:#fafafa;--muted:#a1a1a8;--line:#333337;--line-soft:#2a2a2e;--primary:#ff4c87;--c1-pink:#ff4c87;--c1-green:#b0ef38;--c1-cyan:#35d9ee;--c1-yellow:#f7e243}
 main.c1-view-records{--c1-accent:var(--c1-pink)}main.c1-view-vdot{--c1-accent:var(--c1-green)}main.c1-view-prediction{--c1-accent:var(--c1-cyan)}main.c1-view-shoes{--c1-accent:var(--c1-green)}
 .c1-home-shell .profile-menu{color:var(--ink)}.c1-home-shell .profile-popover,.c1-home-shell #runner-profile-popover{background:#151517;color:#eee;border:1px solid #454549;z-index:45;max-width:calc(100vw - 28px)}

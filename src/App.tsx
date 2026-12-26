@@ -1750,7 +1750,7 @@ function ScientificChartHeading({
   actions
 }: {
   title: string;
-  description: string;
+  description?: string;
   metrics: ScientificChartMetric[];
   actions?: ReactNode;
 }) {
@@ -1759,7 +1759,7 @@ function ScientificChartHeading({
       <div className="science-chart-title-row">
         <div className="science-chart-copy">
           <h3>{title}</h3>
-          <p>{description}</p>
+          {description && <p>{description}</p>}
         </div>
         {actions}
       </div>
@@ -1926,7 +1926,6 @@ function RunTrendChart({ runs }: { runs: RunningRecord[] }) {
     <div className="chart-block">
       <ScientificChartHeading
         title="跑步表现趋势"
-        description="以实际配速为主，结合移动平均、单次距离和心率观察训练变化。"
         metrics={[
           { label: "记录", value: `${summary.count} 次`, tone: "neutral" },
           { label: "最近配速", value: `${summary.latestPace} /km`, tone: "primary" },
@@ -2272,7 +2271,6 @@ function VolumeChart({ runs }: { runs: RunningRecord[] }) {
     <div className="chart-block volume-chart-block">
       <ScientificChartHeading
         title={volumeMode === "weekly" ? "周跑量" : "月跑量"}
-        description="总跑量反映训练负荷，最长单次用于观察长距离能力。"
         metrics={[
           { label: "统计周期", value: `${summary.count} 个`, tone: "neutral" },
           { label: "最近跑量", value: `${summary.distance.toFixed(1)} km`, tone: "trend" },
@@ -2511,7 +2509,7 @@ function TrainingPlanContent({ analysis }: { analysis: AiDeepAnalysis }) {
   return (
     <section className="pro-training-plan" aria-label="下一步训练计划">
       <div className="pro-training-plan-heading">
-        <div><span>下一步训练计划</span><small>{analysis.trainingPlanTargetDate ? `从 ${analysis.trainingPlanStartDate} 到 ${analysis.trainingPlanTargetDate}${remaining}` : `从 ${analysis.trainingPlanStartDate} 起的 6 周能力建设路线`} · 智能生成</small></div>
+        <div><span>下一步训练计划</span><small>{analysis.trainingPlanTargetDate ? `从 ${analysis.trainingPlanStartDate} 到 ${analysis.trainingPlanTargetDate}${remaining}` : `从 ${analysis.trainingPlanStartDate} 起的 6 周能力建设路线`}</small></div>
         <i>按周执行</i>
       </div>
       <div className="pro-training-week-list">
@@ -2789,7 +2787,6 @@ function PredictionPanel({
         <div className="prediction-section-heading compact-heading">
           <div>
             <h3>智能训练建议</h3>
-            <span>数据或目标变化后自动更新一次；无变化时直接展示已保存结果。</span>
           </div>
           {deepLoading ? (
             <i className="ai-model-badge pro-badge">智能分析中</i>
@@ -2850,7 +2847,7 @@ function PredictionPanel({
             />
             {proCacheStatus !== "target-date-passed" && proCacheStatus !== "target-date-required" ? (
               <div className="deep-analysis-action">
-                <div><strong>需要更完整的训练规划？</strong><span>Pro 会替代当前主分析，并在本地动态区间内给出最终预测调整。</span></div>
+                <div><span>Pro 会替代当前主分析，并在本地动态区间内给出最终预测调整。</span></div>
                 <button type="button" className="ghost-button" onClick={() => onRequestDeepAnalysis()}>生成深度分析</button>
               </div>
             ) : null}
@@ -2862,11 +2859,10 @@ function PredictionPanel({
 
       </details>
       <details className="c1-disclosure c1-prediction-detail">
-        <summary><span>达标路线与模型依据</span><span className="c1-detail-hint">含历史回测</span></summary>
+        <summary><span>达标路线与模型依据</span></summary>
       <div className="prediction-roadmap">
         <div className="prediction-section-heading">
           <h3>{Math.abs(prediction.targetDistanceKm-21.0975)<.1 ? "半程马拉松达标路线" : Math.abs(prediction.targetDistanceKm-42.195)<.1 ? "全程马拉松达标路线" : `${prediction.targetDistanceKm.toFixed(1)} km 达标路线`}</h3>
-          <span>从当前最长距离逐步建立目标完赛能力</span>
         </div>
         <div className="roadmap-line" aria-label={`当前最长 ${prediction.longestDistanceKm.toFixed(1)} km，目标 ${prediction.targetDistanceKm.toFixed(1)} km，覆盖 ${coveragePercent}%`}>
           <i className="roadmap-progress" style={{ width: `${coveragePercent}%` }} />
@@ -3773,7 +3769,7 @@ function RunForm({
         </div>
       </div>
       <form className="data-form run-form" onSubmit={submit}>
-        <details className="wide rn-import" open={screenshot || undefined}><summary>跑步截图<span>识别并填入数据</span></summary><section className="screenshot-import" aria-label="截图识别录入">
+        <details className="wide rn-import" open={screenshot || undefined}><summary>跑步截图</summary><section className="screenshot-import" aria-label="截图识别录入">
           <div className="screenshot-import-header">
             <div><strong>截图识别录入</strong><p>可同时选择同一次跑步的总览、分段和天气截图，不用按顺序。</p></div>
             <label className="screenshot-picker">
@@ -3849,7 +3845,7 @@ function RunForm({
           aria-expanded={!isNarrow || mobileSections.performance}
           onClick={() => toggleMobileSection("performance")}
         >
-          <span><strong>跑步表现</strong><small>配速、心率、步频、功率等</small></span>
+          <span><strong>跑步表现</strong></span>
           <i aria-hidden="true" />
         </button>
         {(!isNarrow || mobileSections.performance) && <div className="form-section wide">
@@ -3915,7 +3911,7 @@ function RunForm({
           aria-expanded={!isNarrow || mobileSections.environment}
           onClick={() => toggleMobileSection("environment")}
         >
-          <span><strong>环境</strong><small>气温、湿度与空气质量</small></span>
+          <span><strong>环境</strong></span>
           <i aria-hidden="true" />
         </button>
         {(!isNarrow || mobileSections.environment) && <div className="form-section weather-section wide">
@@ -5205,7 +5201,6 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               <div>
 
                 <h2>跑步表现与训练负荷</h2>
-                <p className="training-date">配速、心率、跑量及体重趋势</p>
               </div>
               {(runs.length > 0 || weights.length > 0) && <button
                 type="button"
