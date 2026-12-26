@@ -89,4 +89,3 @@ try {
  empty=true;await go(320,480);await click('.c1-race-tabs button:nth-child(2)');assert.equal(await ev('document.querySelector(".prediction-forecast strong").textContent'),'数据不足');assert.equal(await ev('document.querySelector(".prediction-target-summary strong").textContent'),'10.0 km');
  assert.deepEqual(errors,[]);console.log('PASS: saved/custom values, validation, failed save/retry, stale AI, empty, backtest; screenshots:',out);
 } finally {ws?.close();ch.kill();srv.closeAllConnections();srv.close();}
-

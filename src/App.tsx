@@ -4235,7 +4235,7 @@ function ShoeLibrary({
         })}
         {shoes.length === 0 && <div className="empty-shoes">添加第一双跑鞋后，这里会显示它的照片、名称和累计里程。</div>}
       </section>
-      
+
       <details className="c1-disclosure fitness-shoe-help" onToggle={e=>{if(e.currentTarget.open){const el=e.currentTarget;requestAnimationFrame(()=>el.scrollIntoView({block:"nearest",behavior:"auto"}));}}}><summary>如何关联跑鞋</summary><p>在记跑步或编辑跑步记录时选择跑鞋，保存后该次距离自动计入鞋库。</p></details>
     </section>
   );
@@ -5229,7 +5229,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
           <section className="panel training-trends-panel">
             <div className="training-recent-header">
               <div>
-                
+
                 <h2>跑步表现与训练负荷</h2>
                 <p className="training-date">配速、心率、跑量及体重趋势</p>
               </div>
