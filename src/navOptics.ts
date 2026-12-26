@@ -4,11 +4,11 @@ const scale = 2;
 const pad = 8;
 // Keep the green ray on the original surface. Shorter wavelengths deviate
 // further, but only on the steep shoulder. Limit the spread on thin type.
-const inkSpread = .105;
+const inkSpread = .16;
 const redRatio = .82;
 // The backdrop has already been softened by the bar. It can tolerate a
 // wider separation than the much finer text and SVG strokes.
-const backdropSpread = 5.5;
+const backdropSpread = 8;
 export const backdropRays = {red: 18 - backdropSpread * redRatio, green: 18, blue: 18 + backdropSpread};
 const clamp = (n: number) => Math.max(0, Math.min(1, n));
 function smooth(n: number) {
@@ -35,7 +35,8 @@ function field(width: number, height: number) {
       const bend = shoulder * 4.1 / Math.max(1, r);
       offsets[k++] = -scale * aperture * (.072 * x + bend * nx);
       offsets[k++] = -scale * aperture * (.09 * y + .88 * bend * y);
-      offsets[k++] = shoulder;
+      // Match the strong preview's Float32 rounding before sampling.
+      offsets[k++] = shoulder * inkSpread;
     }
   }
   return { w, h, offsets };
@@ -97,7 +98,7 @@ function warp(source: ImageData, output: ImageData, map: ReturnType<typeof field
     let k = (y * w + start) * 3;
     for (let i = start; i < end; i++) {
       const x = i + left, p = y * stride + x * 4;
-      const dx = offsets[k++] * power, dy = offsets[k++] * power, split = offsets[k++] * inkSpread;
+      const dx = offsets[k++] * power, dy = offsets[k++] * power, split = offsets[k++];
       const u = x + dx, v = y + dy;
       if (u < 2 || u >= width - 3 || v < 2 || v >= h - 3) continue;
       const r = sample(data, stride, u - dx * split * redRatio, v - dy * split * redRatio, 0);
@@ -129,7 +130,7 @@ function backdrop(nav: HTMLElement, map: ReturnType<typeof field>) {
       pixels.data[p++] = 128 + map.offsets[k] * 10;
       pixels.data[p++] = 128 + map.offsets[k + 1] * 10;
       // B carries a colourless mask for the compositor, not a visible tint.
-      pixels.data[p++] = 255 * map.offsets[k + 2];
+      pixels.data[p++] = 255 * map.offsets[k + 2] / inkSpread;
       pixels.data[p++] = 255;
     }
   }
