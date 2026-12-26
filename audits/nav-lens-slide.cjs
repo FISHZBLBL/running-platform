@@ -21,6 +21,15 @@ try{for(const [width,height] of [[390,844],[320,568],[390,500]]){
  const start=(i)=>touch('touchStart',[[x(i),y]]),mv=(i)=>touch('touchMove',[[x(i),y]]),end=()=>touch('touchEnd');
  async function captured(n){await page.screenshot({path:path.join(out,'frame-'+String(n).padStart(2,'0')+'.png')})}
  if(width===390&&height===844){await page.waitForTimeout(450);await captured(0);await page.screenshot({path:path.join(out,'home.png')})}
+ if(width===390&&height===500){
+   await page.locator('.c1-more > summary').click();
+   const original=await page.evaluate(()=>scrollY);const max=await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight);
+   for(let i=0;i<=Math.min(900,max);i+=35){
+     await page.evaluate(i=>window.scrollTo({top:i,behavior:'instant'}),i);await page.waitForTimeout(75);
+     await page.screenshot({path:path.join(out,'scroll-real-'+i+'.png')});
+   }
+   await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));await page.locator('.c1-more > summary').click();await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
+ }
  await start(0);let frame=1;
  for(let pos=.22;pos<=4.05;pos+=.26){await mv(Math.min(4,pos));assert.equal(await current(),'主页');if(width===390&&height===844)await captured(frame++);}
  await mv(4);assert.equal(await nav.locator('[data-lit=true]').innerText(),'鞋库');await end();await page.waitForTimeout(150);assert.equal(await current(),'鞋库');
