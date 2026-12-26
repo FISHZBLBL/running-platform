@@ -1,0 +1,83 @@
+html:has(.auth-shell) { background: #000 }
+main.auth-shell {
+  --auth-lime: #b5f32d;
+  --auth-inset: #262629;
+  color-scheme: dark;
+  background: #000;
+  color: #f5f5f7;
+  min-height: 100dvh;
+  padding: max(24px, env(safe-area-inset-top)) 22px max(24px, env(safe-area-inset-bottom));
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+.auth-shell .auth-panel {
+  max-width: 430px;
+  min-width: 0;
+  padding: 38px 34px 34px;
+  border-radius: 30px;
+  background: #171719;
+  border: 1px solid #2c2c2e;
+  box-shadow: none;
+  gap: 23px;
+  overflow: visible;
+}
+.auth-shell .auth-panel::before { content: none }
+.auth-panel header { text-align: center; margin-bottom: 6px }
+.auth-panel header svg { display: block; width: 76px; margin: 0 auto 17px }
+.auth-panel h1 { font-size: 29px; font-weight: 700; letter-spacing: -.035em; line-height: 1.25 }
+.auth-panel button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  min-height: 44px;
+  color: #b8b8bf;
+  font-weight: 600;
+  padding: 0;
+  border-radius: 999px;
+  -webkit-tap-highlight-color: transparent;
+}
+.auth-panel button:focus-visible { outline: 2px solid var(--auth-lime); outline-offset: 3px }
+.auth-modes { display: grid; grid-template-columns: 1fr 1fr; padding: 3px; background: var(--auth-inset); border-radius: 999px }
+.auth-modes button { font-size: 15px }
+.auth-modes button[aria-pressed=true] { background: #48484c; color: white }
+.auth-fields { background: var(--auth-inset); border-radius: 18px; padding-inline: 17px 10px; min-width: 0 }
+.auth-fields > div { display: flex; min-height: 58px; align-items: center; gap: 6px }
+.auth-fields > div + div { border-top: 1px solid #414144 }
+.auth-fields label { flex: 0 0 3.7em; font-weight: 500; font-size: 16px; color: #f5f5f7 }
+.auth-fields input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 4px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: white;
+  caret-color: var(--auth-lime);
+  font-size: 16px;
+}
+.auth-fields input:focus { box-shadow: none; outline: none }
+.auth-fields > div:focus-within label { color: var(--auth-lime) }
+.auth-fields input:focus-visible { box-shadow: inset 0 -2px var(--auth-lime); border-radius: 0 }
+.auth-fields input::placeholder { color: #a5a5ad; font-size: 14px }
+.auth-fields input:-webkit-autofill { -webkit-text-fill-color: white; box-shadow: inset 0 0 0 100px var(--auth-inset) }
+.auth-fields input::-ms-reveal { display: none }
+.auth-panel .auth-eye { flex: 0 0 44px; display: grid; place-items: center; margin-right: -3px }
+.auth-panel .auth-eye:hover { color: white }
+.auth-panel .auth-submit { background: var(--auth-lime); color: #121607; font-size: 17px; min-height: 52px; font-weight: 700 }
+.auth-panel .auth-submit:active { background: #a0d92b }
+.auth-panel button:disabled { opacity: .65; cursor: wait }
+.auth-error { color: #ff868b; font-size: 14px; margin: -6px 4px; line-height: 1.5; overflow-wrap: anywhere }
+@media (max-width: 520px) {
+  .auth-shell .auth-panel { padding: 0; background: transparent; border: none; max-width: 380px; --auth-inset: #202022 }
+  .auth-panel header svg { width: 82px }
+}
+@media (max-height: 600px) {
+  .auth-shell .auth-panel { gap: 16px; padding-block: 0; background: transparent; border: 0 }
+  .auth-panel header svg { width: 50px; margin-bottom: 10px }
+  .auth-panel h1 { font-size: 24px }
+  .auth-fields > div { min-height: 52px }
+}
+@media (forced-colors: active) {
+  .auth-fields, .auth-modes, .auth-panel button { border: 1px solid ButtonText }
+  .auth-modes button[aria-pressed=true], .auth-panel .auth-submit { border: 2px solid Highlight }
+  .auth-fields input:focus-visible { outline: 2px solid Highlight }
+}

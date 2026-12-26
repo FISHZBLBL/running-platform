@@ -10,6 +10,7 @@ import "./fitness.css";
 import "./record-navigation.css";
 import "./form-geometry.css";
 import "./liquid-glass-nav.css";
+import "./auth.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

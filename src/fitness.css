@@ -164,8 +164,6 @@ main.c1-view-records{--c1-accent:var(--fit-lime)}
 .c1-home-shell :is(.backtest-latest-row,.backtest-history-row) strong{color:#f5f5f7!important;font-size:14px}
 .c1-home-shell .backtest-history-values>div{background:#222225;border-color:#47474d;color:#f5f5f7}
 .c1-home-shell .backtest-history-row .backtest-history-error{color:var(--fit-lime)!important}
-.c1-home-shell .fitness-shoe-help{margin-bottom:10px;scroll-margin-bottom:calc(95px + env(safe-area-inset-bottom))}
-.c1-home-shell .fitness-shoe-help p{padding-bottom:8px;color:#d1d1d7}
 
 .c1-home-shell .profile-menu-trigger .user-avatar{color:#f5f5f7!important;font-size:17px!important;border:1px solid #b7f9d8;background:#303638}
 .c1-home-shell #runner-profile-popover .deepseek-settings-heading>i{background:#39393d;color:#e2e2e6}

@@ -7,7 +7,7 @@ import "./prediction-distance.css";
 import {shiftDate} from "./trackMath";
 import {TrackHome} from "./TrackHome";
 import {GlassNav} from "./GlassNav";
-import {ChevronLeft,ChevronRight,Plus,Activity,Scale} from "lucide-react";
+import {ChevronLeft,ChevronRight,Plus,Activity,Scale,Eye,EyeOff} from "lucide-react";
 import type * as echarts from "echarts";
 import { Component, Fragment, createContext, useContext, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "./api";
@@ -990,9 +990,19 @@ function AuthDialog({ onAuthed }: { onAuthed: (user: PublicUser) => void }) {
   const [inviteCode, setInviteCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const registering = mode === "register";
+
+  function choose(next: AuthMode) {
+    if (busy || next === mode) return;
+    setMode(next);
+    setVisible(false);
+    setError("");
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
@@ -1002,53 +1012,58 @@ function AuthDialog({ onAuthed }: { onAuthed: (user: PublicUser) => void }) {
           : await api.register({ username, password, inviteCode });
       onAuthed(result.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "登录失败。");
+      setError(err instanceof Error ? err.message : registering ? "注册失败。" : "登录失败。");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className="auth-shell">
-      <form className="auth-panel" onSubmit={submit}>
-        <div>
-          <p className="eyebrow">Running Platform</p>
-          <h1>{mode === "login" ? "登录账户" : "创建新账户"}</h1>
+    <main className="auth-shell">
+      <form className="auth-panel" method="post" onSubmit={submit} aria-labelledby="auth-title" aria-busy={busy}>
+        <header>
+          <svg viewBox="0 0 88 100" aria-hidden="true" fill="none" strokeWidth="3.3" strokeLinecap="round">
+            <g transform="rotate(18 44 50)">
+              {["#ff3677","#f3e924","#a5f224","#22dbeb"].map((color,i)=>
+                <rect key={color} x={12+i*5} y={5+i*5} width={64-i*10} height={90-i*10}
+                  rx={32-i*5} stroke={color} pathLength={48-i*6} strokeDasharray=".01 .99" />)}
+            </g>
+          </svg>
+          <h1 id="auth-title">跑步数据平台</h1>
+        </header>
+        <div className="auth-modes" role="group" aria-label="账户操作">
+          <button type="button" disabled={busy} aria-pressed={!registering} onClick={()=>choose("login")}>登录</button>
+          <button type="button" disabled={busy} aria-pressed={registering} onClick={()=>choose("register")}>注册</button>
         </div>
-        <div className="segmented" aria-label="auth mode">
-          <button type="button" className={mode === "login" ? "active" : ""} onClick={() => setMode("login")}>
-            登录
-          </button>
-          <button type="button" className={mode === "register" ? "active" : ""} onClick={() => setMode("register")}>
-            注册
-          </button>
+        <div className="auth-fields">
+          <div>
+            <label htmlFor="auth-name">用户名</label>
+            <input id="auth-name" name="username" autoCapitalize="none" spellCheck={false} autoComplete="username"
+              value={username} onChange={event=>setUsername(event.target.value)} readOnly={busy} required />
+          </div>
+          <div>
+            <label htmlFor="auth-password">密码</label>
+            <input id="auth-password" name="password" type={visible ? "text" : "password"} autoCapitalize="none" spellCheck={false}
+              autoComplete={registering ? "new-password" : "current-password"} minLength={registering ? 6 : undefined}
+              placeholder={registering ? "至少 6 位" : undefined} value={password}
+              onChange={event=>setPassword(event.target.value)} readOnly={busy} required />
+            <button type="button" className="auth-eye" aria-label={visible ? "隐藏密码" : "显示密码"}
+              aria-controls="auth-password" onClick={()=>setVisible(v=>!v)}>
+              {visible ? <EyeOff size={20} aria-hidden="true"/> : <Eye size={20} aria-hidden="true"/>}
+            </button>
+          </div>
+          {registering && <div>
+            <label htmlFor="auth-invite">邀请码</label>
+            <input id="auth-invite" name="inviteCode" autoComplete="off" autoCapitalize="none" spellCheck={false}
+              value={inviteCode} onChange={event=>setInviteCode(event.target.value)} readOnly={busy} required />
+          </div>}
         </div>
-        <label>
-          用户名
-          <input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" />
-        </label>
-        <label>
-          密码
-          <input
-            type="password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            autoComplete={mode === "login" ? "current-password" : "new-password"}
-            minLength={mode === "register" ? 6 : undefined}
-          />
-        </label>
-        {mode === "register" && (
-          <label>
-            邀请码
-            <input value={inviteCode} onChange={(event) => setInviteCode(event.target.value)} />
-          </label>
-        )}
-        {error && <p className="form-error">{error}</p>}
-        <button className="primary-button" disabled={busy}>
-          {busy ? "处理中..." : mode === "login" ? "登录" : "注册并进入"}
+        {error && <p className="auth-error" role="alert">{error}</p>}
+        <button type="submit" className="auth-submit" disabled={busy} aria-live="polite">
+          {busy ? (registering ? "正在注册…" : "正在登录…") : registering ? "注册并进入" : "登录"}
         </button>
       </form>
-    </div>
+    </main>
   );
 }
 
@@ -4242,7 +4257,6 @@ function ShoeLibrary({
         {shoes.length === 0 && <div className="empty-shoes">添加第一双跑鞋后，这里会显示它的照片、名称和累计里程。</div>}
       </section>
 
-      <details className="c1-disclosure fitness-shoe-help" onToggle={e=>{if(e.currentTarget.open){const el=e.currentTarget;requestAnimationFrame(()=>el.scrollIntoView({block:"nearest",behavior:"auto"}));}}}><summary>如何关联跑鞋</summary><p>在记跑步或编辑跑步记录时选择跑鞋，保存后该次距离自动计入鞋库。</p></details>
     </section>
   );
 }
