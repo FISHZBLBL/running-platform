@@ -1,20 +1,83 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="run-starting">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#176d9d" />
+    <meta name="theme-color" content="#090a0b" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="跑步平台" />
     <meta name="format-detection" content="telephone=no" />
     <link rel="icon" type="image/png" href="/brand/running-mark-20261216-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/brand/running-mark-20261216-180.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>Running Platform</title>
+    <style>
+      html.run-starting, html.run-starting body { margin:0; background:#090a0b; color-scheme:dark }
+      #run-start { position:fixed; inset:0; box-sizing:border-box; display:grid; place-items:center; z-index:10000;
+        padding:max(24px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left));
+        background:#090a0b; color:#e9edee; text-align:center; font:500 15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif }
+      #run-start svg { display:block; overflow:visible; width:106px; height:70px; margin:0 auto 20px }
+      #run-start .lap { stroke-dasharray:13 87; animation:run-lap 1.45s linear infinite }
+      #run-start [data-message] { margin:0; letter-spacing:.03em }
+      #run-start a { display:inline-grid; place-items:center; min-height:44px; padding:0 16px; margin-top:10px; color:#b8f45b; text-underline-offset:4px }
+      #run-start a[hidden] { display:none }
+      #run-start[data-problem] .lap {animation:none}
+      @keyframes run-lap { to {stroke-dashoffset:-100} }
+      @media(prefers-reduced-motion:reduce) { #run-start .lap { animation:none } }
+    </style>
+    <script>
+      (() => {
+        const show = (message) => {
+          const shell = document.getElementById('run-start');
+          if (!shell) return;
+          shell.dataset.problem = '';
+          shell.querySelector('[data-message]').textContent = message;
+          shell.querySelector('a').hidden = false;
+        };
+        const offline = () => show('网络已断开，请连接后重试');
+        const assetError = e => {
+          if (e.target?.matches?.('script[type="module"],link[rel="stylesheet"]')) {
+            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => show('页面未能载入，请重试'), {once:true});
+            else show('页面未能载入，请重试');
+          }
+        };
+        const failed = () => navigator.onLine ? show('暂时无法连接，请重试') : offline();
+        addEventListener('error',assetError,true);
+        addEventListener('offline',offline);
+        addEventListener('run-start-failed',failed);
+        let timer = setTimeout(() => {
+          const retry = document.querySelector('#run-start a'); if(retry) retry.hidden = false;
+        },15000);
+        addEventListener('run-start-done',() => {
+          clearTimeout(timer);
+          removeEventListener('error',assetError,true);
+          removeEventListener('offline',offline);
+          removeEventListener('run-start-failed',failed);
+          document.getElementById('run-start')?.remove();
+          document.documentElement.classList.remove('run-starting');
+        },{once:true});
+        document.addEventListener('DOMContentLoaded',() => { if(!navigator.onLine) offline(); },{once:true});
+      })();
+    </script>
   </head>
   <body>
+    <div id="run-start">
+      <div>
+        <svg viewBox="0 0 106 70" fill="none" aria-hidden="true" focusable="false">
+          <g transform="rotate(-15 53 35)" stroke-linecap="round">
+            <rect x="9" y="13" width="88" height="44" rx="22" stroke="#344039" stroke-width="2"/>
+            <rect x="15" y="19" width="76" height="32" rx="16" stroke="#252c29" stroke-width="2"/>
+            <rect x="21" y="25" width="64" height="20" rx="10" stroke="#1f2523" stroke-width="2"/>
+            <rect class="lap" x="9" y="13" width="88" height="44" rx="22" pathLength="100" stroke="#b8f45b" stroke-width="4"/>
+          </g>
+        </svg>
+        <p data-message role="status" aria-live="polite">正在加载…</p>
+        <a href="" hidden>重新加载</a>
+        <noscript><style>#run-start [data-message],#run-start .lap{display:none}</style>请启用 JavaScript 后重新打开。</noscript>
+      </div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

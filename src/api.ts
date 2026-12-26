@@ -420,7 +420,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     const serverMessage = data?.error;
     const statusText = response.statusText ? ` ${response.statusText}` : "";
-    throw new Error(serverMessage ?? `服务器请求失败：${response.status}${statusText}。接口：${path}`);
+    throw Object.assign(new Error(serverMessage ?? `服务器请求失败：${response.status}${statusText}。接口：${path}`), {status: response.status});
   }
   if (!data) {
     throw new Error(`服务器返回的内容不是有效 JSON。接口：${path}，状态：${response.status}。`);

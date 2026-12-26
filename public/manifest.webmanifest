@@ -8,8 +8,8 @@
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#f5f7fb",
-  "theme_color": "#176d9d",
+  "background_color": "#090a0b",
+  "theme_color": "#090a0b",
   "icons": [
     {
       "src": "/brand/running-mark-20261216-192.png",

@@ -3,7 +3,7 @@ import {shiftDate} from "./trackMath";
 import {TrackHome} from "./TrackHome";
 import {House,NotebookText,ChartNoAxesColumnIncreasing,Lightbulb,Footprints,ChevronLeft,ChevronRight,Plus,Images,Pencil,Activity,Scale} from "lucide-react";
 import type * as echarts from "echarts";
-import { Component, Fragment, createContext, useContext, type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Component, Fragment, createContext, useContext, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { buildImportBatch, classifyPage } from "./ocrBatch";
 import "./screenshot-import.css";
@@ -5367,12 +5367,27 @@ export default function App() {
   const [user, setUser] = useState<PublicUser | null>(null);
   const [booted, setBooted] = useState(false);
 
+  // Keep the same first-paint shell mounted until the destination is committed.
+  useLayoutEffect(() => {
+    if (booted) window.dispatchEvent(new Event("run-start-done"));
+  }, [booted]);
+
   useEffect(() => {
-    api
-      .me()
-      .then((result) => setUser(result.user))
-      .catch(() => setUser(null))
-      .finally(() => setBooted(true));
+    let active = true;
+    api.me().then((result) => {
+      if (!active) return;
+      setUser(result.user);
+      setBooted(true);
+    }).catch((error: unknown) => {
+      if (!active) return;
+      if ((error as { status?: number })?.status === 401) {
+        setUser(null);
+        setBooted(true);
+      } else {
+        window.dispatchEvent(new Event("run-start-failed"));
+      }
+    });
+    return () => { active = false; };
   }, []);
 
   async function logout() {
@@ -5381,7 +5396,7 @@ export default function App() {
   }
 
   if (!booted) {
-    return <div className="boot-screen">Loading...</div>;
+    return null;
   }
 
   return <ErrorBoundary>{user ? <Dashboard user={user} onLogout={logout} /> : <AuthDialog onAuthed={setUser} />}</ErrorBoundary>;
