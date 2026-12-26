@@ -54,4 +54,3 @@
 @media(prefers-reduced-motion:reduce){.c1-home-shell .view-tabs::before{transition:none}}
 @media(prefers-reduced-transparency:reduce){.c1-home-shell .view-tabs{background:#252527;backdrop-filter:none;-webkit-backdrop-filter:none}}
 @media(forced-colors:active){.c1-home-shell .view-tabs{background:Canvas;border-color:ButtonText}.c1-home-shell .view-tabs button.active{outline:1px solid Highlight;color:Highlight}}
-
