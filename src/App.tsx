@@ -6,7 +6,7 @@ import {predictionPresets, displayedTarget} from "./predictionDistance";
 import "./prediction-distance.css";
 import {shiftDate} from "./trackMath";
 import {TrackHome} from "./TrackHome";
-import {House,NotebookText,ChartNoAxesColumnIncreasing,Lightbulb,Footprints,ChevronLeft,ChevronRight,Plus,Activity,Scale} from "lucide-react";
+import {House,CalendarDays,Gauge,ChartNoAxesCombined,Footprints,ChevronLeft,ChevronRight,Plus,Activity,Scale} from "lucide-react";
 import type * as echarts from "echarts";
 import { Component, Fragment, createContext, useContext, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "./api";
@@ -5097,7 +5097,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               onClick={() => switchView("records")}
               aria-current={activeView === "records" ? "page" : undefined}
             >
-              <NotebookText aria-hidden="true"/>
+              <CalendarDays aria-hidden="true"/>
               记录
             </button>
             <button
@@ -5106,7 +5106,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               onClick={() => switchView("vdot")}
               aria-current={activeView === "vdot" ? "page" : undefined}
             >
-              <ChartNoAxesColumnIncreasing aria-hidden="true"/>
+              <Gauge aria-hidden="true"/>
               跑力值
             </button>
             <button
@@ -5115,7 +5115,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               onClick={() => switchView("prediction")}
               aria-current={activeView === "prediction" ? "page" : undefined}
             >
-              <Lightbulb aria-hidden="true"/>
+              <ChartNoAxesCombined aria-hidden="true"/>
               预测建议
             </button>
             <button
