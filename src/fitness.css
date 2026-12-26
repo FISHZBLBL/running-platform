@@ -170,3 +170,287 @@ main.c1-view-records{--c1-accent:var(--fit-lime)}
 .c1-home-shell #runner-profile-popover .deepseek-settings-heading>i.configured{background:#29421b;color:#b5f32d}
 @media(max-width:739px){.c1-home-shell .c1-track{height:clamp(268px,50svh,510px)}}
 @media(max-height:720px) and (max-width:739px){.c1-home-shell .c1-track{height:46svh}}
+
+/* === Round 1 Audit P0-1 & P0-4: Dark-mode contrast parity for AI sheet, forms, profile & trends === */
+.c1-home-shell .ai-summary-grid article,
+.c1-home-shell .ai-adjustment-details,
+.c1-home-shell .deep-analysis-details,
+.c1-home-shell .ai-signal-list details,
+.c1-home-shell .pro-training-week-list article,
+.c1-home-shell .deep-prompt-editor {
+  background: #262629;
+  border: 1px solid #3c3c40;
+  color: #f5f5f7;
+}
+.c1-home-shell .ai-adjustment-metrics div,
+.c1-home-shell .pro-training-week-metrics p {
+  background: #1d1d20;
+  border: 1px solid #36363a;
+}
+.c1-home-shell .ai-summary-grid span,
+.c1-home-shell .ai-adjustment-metrics span,
+.c1-home-shell .ai-signal-list small,
+.c1-home-shell .ai-evidence-list span,
+.c1-home-shell .deep-analysis-action span,
+.c1-home-shell .deep-prompt-editor label span,
+.c1-home-shell .deep-prompt-meta > span,
+.c1-home-shell .deep-regenerate-action > span,
+.c1-home-shell .pro-training-plan-heading > div > small,
+.c1-home-shell .pro-training-week-list header > span,
+.c1-home-shell .pro-training-week-metrics span,
+.c1-home-shell .pro-training-week-list dt,
+.c1-home-shell .plan-adjustment-reason summary,
+.c1-home-shell .system-prompt-details summary span,
+.c1-home-shell .system-prompt-details p {
+  color: #b4b5bd;
+}
+.c1-home-shell .ai-summary-grid p,
+.c1-home-shell .ai-signal-list summary strong,
+.c1-home-shell .ai-adjustment-details summary,
+.c1-home-shell .deep-analysis-details summary,
+.c1-home-shell .ai-adjustment-metrics strong,
+.c1-home-shell .deep-prompt-editor label,
+.c1-home-shell .pro-training-plan-heading > div > span,
+.c1-home-shell .pro-training-week-list header > strong,
+.c1-home-shell .pro-training-week-metrics strong,
+.c1-home-shell .system-prompt-details summary {
+  color: #f5f5f7;
+}
+.c1-home-shell .ai-signal-list p,
+.c1-home-shell .ai-adjustment-details > p,
+.c1-home-shell .deep-analysis-details > p,
+.c1-home-shell .pro-training-week-list dd,
+.c1-home-shell .plan-adjustment-reason p {
+  color: #d7d7dd;
+}
+.c1-home-shell .ai-signal-list summary span {
+  color: #f4c67a;
+}
+.c1-home-shell .ai-evidence-list {
+  border-top-color: #3c3c40;
+}
+.c1-home-shell .deep-analysis-action {
+  border-top-color: #3c3c40;
+}
+.c1-home-shell .deep-progress-card {
+  background: #262629;
+  border: 1px solid #484066;
+  color: #f5f5f7;
+}
+.c1-home-shell .deep-progress-orbit {
+  background: #1d1d20;
+  border-color: #5a4b82;
+}
+.c1-home-shell .deep-progress-orbit::before {
+  border-color: rgba(185, 162, 255, 0.18);
+  border-top-color: #b79eff;
+}
+.c1-home-shell .deep-progress-orbit span {
+  color: #cbb6ff;
+}
+.c1-home-shell .deep-progress-copy strong {
+  color: #f5f5f7;
+}
+.c1-home-shell .deep-progress-copy span {
+  color: #b4b5bd;
+}
+.c1-home-shell .deep-progress-card li {
+  color: #9c9da6;
+}
+.c1-home-shell .deep-progress-card li i {
+  background: #36363c;
+  color: #d8d8df;
+}
+.c1-home-shell .deep-progress-card li.active,
+.c1-home-shell .deep-progress-card li.complete {
+  color: #d5c4ff;
+}
+.c1-home-shell .deep-progress-card li.active i,
+.c1-home-shell .deep-progress-card li.complete i {
+  background: #6c4ab6;
+  color: #fff;
+}
+.c1-home-shell .ai-model-badge {
+  background: #1e3730;
+  color: #79e5c6;
+}
+.c1-home-shell .ai-model-badge.pro-badge {
+  background: #32264f;
+  color: #d5c4ff;
+}
+.c1-home-shell .pro-training-plan-heading > i {
+  background: #1e3730;
+  color: #79e5c6;
+}
+.c1-home-shell .coach-recommendations p {
+  color: #e4e4ea;
+}
+.c1-home-shell .coach-recommendations span {
+  color: #b5b6be;
+}
+.c1-home-shell .coach-warning-list,
+.c1-home-shell .deep-error-banner {
+  background: #332718;
+  border-left: 3px solid #e6a23c;
+  border-radius: 10px;
+  color: #f6d59c;
+}
+.c1-home-shell .coach-warning-list p {
+  color: #f6d59c;
+  border-color: #544126;
+}
+.c1-home-shell .ai-boundary-note {
+  color: #f4c67a;
+}
+.c1-home-shell .ai-empty-state,
+.c1-home-shell .ai-loading-state {
+  color: #c8c8d0;
+}
+.c1-home-shell .ai-error-state {
+  color: #ffd4dc;
+  background: #3d2429;
+  border-left-color: #ff5d7a;
+}
+.c1-home-shell .ai-error-state p {
+  color: #ffd4dc;
+  border-color: #5c313a;
+}
+.c1-home-shell .ai-error-state button {
+  margin-top: 8px;
+}
+.c1-home-shell .deep-prompt-editor textarea {
+  background: #1b1b1e;
+  border-color: #444449;
+  color: #f5f5f7;
+}
+.c1-home-shell .system-prompt-details {
+  border-top-color: #3c3c40;
+}
+.c1-home-shell .system-prompt-details pre {
+  background: #1b1b1e;
+  border-color: #3a3a40;
+  color: #d2d2d9;
+}
+.c1-home-shell .plan-adjustment-reason {
+  border-top-color: #3f3f45;
+}
+.c1-home-shell .form-message {
+  background: #1e3120;
+  border: 1px solid #35583a;
+  color: #cbf88a;
+}
+.c1-home-shell .form-message.is-error,
+.c1-home-shell .target-error {
+  background: #3d2429;
+  border: 1px solid #803e4e;
+  color: #ffd4dc;
+}
+.c1-home-shell #runner-profile-popover .profile-message {
+  background: #2d291f;
+  border: 1px solid #594b2d;
+  color: #f6dcab;
+}
+.c1-home-shell #runner-profile-popover .profile-message.is-error {
+  background: #3d2429;
+  border: 1px solid #803e4e;
+  color: #ffd4dc;
+}
+.c1-home-shell #runner-profile-popover .danger-text-button {
+  color: #ff8598;
+}
+.c1-home-shell #runner-profile-popover .secret-input-wrap button {
+  color: #32d9f2;
+}
+.c1-home-shell .ai-generate-cta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* Home cumulative summary & ECharts dark theme (P0-4) */
+.c1-home-shell .c1-more .summary-grid {
+  background: #202022;
+  border: 1px solid #36363a;
+  border-radius: 20px;
+  box-shadow: none;
+}
+.c1-home-shell .c1-more .summary-grid .metric-card {
+  background: transparent;
+  border-color: #343438;
+}
+.c1-home-shell .c1-more .summary-grid .metric-card span {
+  color: #adaeb4;
+}
+.c1-home-shell .c1-more .summary-grid .metric-card strong {
+  color: #f5f5f7;
+}
+.c1-home-shell .c1-more .training-trends-panel {
+  border: 1px solid #36363a;
+  border-radius: 20px;
+  box-shadow: none;
+}
+.c1-home-shell .chart-block {
+  border-top-color: #36363a;
+}
+.c1-home-shell .chart-block h3 {
+  color: #f5f5f7;
+}
+.c1-home-shell .chart-block h3::before {
+  background: var(--fit-lime);
+}
+.c1-home-shell .science-chart-copy p {
+  color: #adaeb4;
+}
+.c1-home-shell .science-chart-metrics {
+  background: #19191b;
+  border-color: #36363a;
+  border-radius: 12px;
+}
+.c1-home-shell .science-chart-metric + .science-chart-metric {
+  border-left-color: #343438;
+}
+.c1-home-shell .science-chart-metric small {
+  color: #adaeb4;
+}
+.c1-home-shell .science-chart-metric strong {
+  color: #f5f5f7;
+}
+.c1-home-shell .science-chart-metric.primary strong {
+  color: var(--fit-cyan);
+}
+.c1-home-shell .science-chart-metric.trend strong {
+  color: var(--fit-lime);
+}
+.c1-home-shell .chart-block .chart {
+  background: transparent;
+}
+.c1-home-shell .chart-volume-tabs {
+  background: #161618;
+  border: 1px solid #36363a;
+  border-radius: 12px;
+}
+.c1-home-shell .chart-volume-tabs button {
+  color: #adaeb4;
+}
+.c1-home-shell .chart-volume-tabs button.active {
+  background: #2e2e33;
+  color: var(--fit-lime);
+  box-shadow: none;
+}
+.c1-home-shell .chart-selection-popover {
+  background: rgba(28, 28, 31, 0.96);
+  border: 1px solid #48484f;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+}
+.c1-home-shell .chart-selection-popover > strong {
+  color: #f5f5f7;
+  border-color: #3a3a40;
+}
+.c1-home-shell .chart-selection-item small {
+  color: #adaeb4;
+}
+.c1-home-shell .chart-selection-item b {
+  color: #f5f5f7;
+}

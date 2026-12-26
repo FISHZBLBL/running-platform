@@ -339,6 +339,60 @@ async function localPreviewRequest<T>(path: string, init: RequestInit = {}): Pro
   throw new Error("本地预览暂不支持这个 API。");
 }
 
+const MAX_SHOE_PHOTO_BYTES = 4 * 1024 * 1024;
+const ALLOWED_SHOE_PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
+
+async function prepareShoePhotoForUpload(file: File): Promise<File> {
+  const mime = file.type.split(";", 1)[0].trim().toLowerCase();
+  if (!ALLOWED_SHOE_PHOTO_TYPES.has(mime)) {
+    throw new Error("跑鞋照片仅支持 JPG、PNG、WebP、HEIC 或 HEIF 格式。");
+  }
+  if (typeof document === "undefined" || (mime !== "image/jpeg" && mime !== "image/png" && mime !== "image/webp")) {
+    if (file.size > MAX_SHOE_PHOTO_BYTES) throw new Error("跑鞋照片超过 4 MB，请选择更小的图片。");
+    return file;
+  }
+  const image = "createImageBitmap" in window ? await createImageBitmap(file) : await loadImageFromFile(file);
+  const maxSide = 1200;
+  const longest = Math.max(image.width, image.height);
+  if (file.size <= 1.5 * 1024 * 1024 && longest <= maxSide) {
+    if ("close" in image) image.close();
+    return file;
+  }
+  const scale = Math.min(1, maxSide / Math.max(1, longest));
+  const width = Math.max(1, Math.round(image.width * scale));
+  const height = Math.max(1, Math.round(image.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) {
+    if ("close" in image) image.close();
+    if (file.size > MAX_SHOE_PHOTO_BYTES) throw new Error("当前浏览器无法压缩图片，请换一张小于 4 MB 的图片。");
+    return file;
+  }
+  context.drawImage(image, 0, 0, width, height);
+  if ("close" in image) image.close();
+  let hasAlpha = false;
+  if (mime === "image/png" || mime === "image/webp") {
+    const pixels = context.getImageData(0, 0, width, height).data;
+    for (let i = 3; i < pixels.length; i += 4) {
+      if (pixels[i] < 255) { hasAlpha = true; break; }
+    }
+  }
+  const targetType = hasAlpha ? "image/png" : "image/jpeg";
+  const targetExt = hasAlpha ? "png" : "jpg";
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, targetType, hasAlpha ? undefined : 0.84));
+  if (!blob) {
+    if (file.size > MAX_SHOE_PHOTO_BYTES) throw new Error("跑鞋照片超过 4 MB，请选择更小的图片。");
+    return file;
+  }
+  if (blob.size > MAX_SHOE_PHOTO_BYTES) {
+    throw new Error("压缩后的跑鞋照片仍超过 4 MB，请换一张更小的图片。");
+  }
+  const baseName = file.name.replace(/\.[^.]+$/, "") || "shoe-photo";
+  return new File([blob], `${baseName}.${targetExt}`, { type: targetType });
+}
+
 async function fileToCompressedDataUrl(file: File): Promise<string> {
   const image =
     "createImageBitmap" in window ? await createImageBitmap(file) : await loadImageFromFile(file);
@@ -457,10 +511,11 @@ export const api = {
   updateShoe: (shoe: RunningShoe) =>
     request<{ shoe: RunningShoe }>(`/api/shoes/${encodeURIComponent(shoe.id)}`, { method: "PUT", body: JSON.stringify(shoe) }),
   deleteShoe: (shoeId: string) => request<{ ok: boolean }>(`/api/shoes/${encodeURIComponent(shoeId)}`, { method: "DELETE" }),
-  uploadShoePhoto: (shoeId: string, photo: File) => {
+  uploadShoePhoto: async (shoeId: string, photo: File) => {
+    const prepared = await prepareShoePhotoForUpload(photo);
     const form = new FormData();
     form.set("shoeId", shoeId);
-    form.set("photo", photo);
+    form.set("photo", prepared);
     return request<{ key: string; url: string | null }>("/api/shoe-photo", { method: "POST", body: form });
   },
   listWeights: () => request<{ weights: WeightRecord[] }>("/api/weights"),
@@ -491,8 +546,9 @@ export const api = {
     targetFinishSec?: number | null;
     targetDate?: string | null;
     force?: boolean;
+    cacheOnly?: boolean;
   }) => request<{
-    analysis: AiPredictionAnalysis | AiDeepAnalysis;
+    analysis: AiPredictionAnalysis | AiDeepAnalysis | null;
     standard?: AiPredictionAnalysis;
     proCacheStatus?: "restored" | "missing" | "outdated" | "target-date-passed" | "target-date-required";
   }>("/api/ai-prediction", {

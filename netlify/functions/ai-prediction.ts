@@ -67,6 +67,7 @@ export default async function aiPrediction(req: Request): Promise<Response> {
     const username = requireAiUsername(req);
     const payload = await parseJson(req) as Record<string, unknown>;
     const kind = payload.kind === "deep" ? "deep" : payload.kind === "current" ? "current" : "standard";
+    const cacheOnly = payload.cacheOnly === true;
     const forceDeep = kind === "deep" && payload.force === true;
     const target = parseTarget(payload);
     const localData = getEnv("NETLIFY_DEV") === "true" && payload.localPreviewData && typeof payload.localPreviewData === "object"
@@ -86,6 +87,24 @@ export default async function aiPrediction(req: Request): Promise<Response> {
     }
     const targetHash = predictionTargetHash(target);
     const fingerprint = aiDataFingerprint(runs, weights, profile, target, secret.updatedAt, customPrompt);
+    if (kind === "current" && cacheOnly) {
+      const cachedStandard = await getAiPrediction(username, targetHash);
+      if (cachedStandard?.dataFingerprint === fingerprint) {
+        const standard = { ...cachedStandard, cached: true };
+        const cachedDeep = await getAiDeepAnalysis(username, targetHash);
+        const deepFingerprint = deepAnalysisFingerprint(fingerprint, customPrompt);
+        const cacheMatches = cachedDeep && (
+          cachedDeep.dataFingerprint === deepFingerprint ||
+          (customPrompt === "" && cachedDeep.dataFingerprint === fingerprint)
+        );
+        if (cacheMatches && hasCurrentStructuredTrainingPlan(cachedDeep, target)) {
+          const hydrated = hydrateCachedDeepAnalysis(cachedDeep, standard, deepFingerprint);
+          return json({ analysis: hydrated, standard, proCacheStatus: "restored" });
+        }
+        return json({ analysis: standard, proCacheStatus: "missing" });
+      }
+      return json({ analysis: null, proCacheStatus: "missing" });
+    }
     return await withAiPredictionLock(username, targetHash, async () => {
       const cachedStandard = await getAiPrediction(username, targetHash);
       if (kind === "standard" && cachedStandard?.dataFingerprint === fingerprint) {

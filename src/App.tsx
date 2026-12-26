@@ -1193,15 +1193,19 @@ function boundedTooltipPosition(point: number[], _params: unknown, _dom: unknown
   ];
 }
 
+function isErrorMessage(message: string): boolean {
+  return /失败|错误|无效|不能|超过|不足|请填写|请先|请输入|请选|不存在|已存在|尚未|无法|异常|拒绝|重试|冲突|未保存/.test(message);
+}
+
 const CHART_COLORS = {
-  primary: "#176b9c",
-  trend: "#168b72",
-  load: "#e76f51",
-  heart: "#d58716",
-  violet: "#665cc9",
-  grid: "#e5ebf1",
-  axis: "#9aabbb",
-  label: "#607286"
+  primary: "#32d9f2",
+  trend: "#b5f32d",
+  load: "#ff6b4a",
+  heart: "#ff315e",
+  violet: "#a78bfa",
+  grid: "rgba(255, 255, 255, 0.1)",
+  axis: "#52525a",
+  label: "#adaeb4"
 } as const;
 
 function pearsonCoefficient(points: Array<[number, number]>): number | null {
@@ -1255,15 +1259,17 @@ function xAxisZoom(count: number, visibleCount = 8): echarts.EChartsOption["data
       brushSelect: false,
       handleSize: "160%",
       moveHandleSize: 12,
-      fillerColor: "rgba(24, 100, 171, 0.16)",
-      borderColor: "#cfd8e5",
+      backgroundColor: "#161618",
+      fillerColor: "rgba(50, 217, 242, 0.22)",
+      borderColor: "#3c3c42",
+      textStyle: { color: "#adaeb4" },
       handleStyle: {
-        color: "#ffffff",
-        borderColor: "#93b6df",
-        borderWidth: 2
+        color: "#2e2e33",
+        borderColor: "#32d9f2",
+        borderWidth: 1.5
       },
       moveHandleStyle: {
-        color: "#93b6df"
+        color: "#32d9f2"
       }
     }
   ];
@@ -1283,15 +1289,17 @@ function xValueZoom(): echarts.EChartsOption["dataZoom"] {
       brushSelect: false,
       handleSize: "160%",
       moveHandleSize: 12,
-      fillerColor: "rgba(24, 100, 171, 0.16)",
-      borderColor: "#cfd8e5",
+      backgroundColor: "#161618",
+      fillerColor: "rgba(50, 217, 242, 0.22)",
+      borderColor: "#3c3c42",
+      textStyle: { color: "#adaeb4" },
       handleStyle: {
-        color: "#ffffff",
-        borderColor: "#93b6df",
-        borderWidth: 2
+        color: "#2e2e33",
+        borderColor: "#32d9f2",
+        borderWidth: 1.5
       },
       moveHandleStyle: {
-        color: "#93b6df"
+        color: "#32d9f2"
       }
     }
   ];
@@ -1879,7 +1887,7 @@ function RunTrendChart({ runs }: { runs: RunningRecord[] }) {
           symbol: "circle",
           symbolSize: 7,
           lineStyle: { width: 2.4 },
-          itemStyle: { borderColor: "#ffffff", borderWidth: 2 },
+          itemStyle: { borderColor: "#202022", borderWidth: 2 },
           z: 4,
           clip: true
         },
@@ -1914,7 +1922,7 @@ function RunTrendChart({ runs }: { runs: RunningRecord[] }) {
           symbol: "circle",
           symbolSize: 6,
           lineStyle: { width: 1.8 },
-          itemStyle: { borderColor: "#ffffff", borderWidth: 1.5 },
+          itemStyle: { borderColor: "#202022", borderWidth: 1.5 },
           z: 3,
           clip: true
         }
@@ -2045,7 +2053,7 @@ function WeightRelationChart({ runs, weights }: { runs: RunningRecord[]; weights
           type: "scatter",
           data: weightPaceScatter,
           symbolSize: (value: number[]) => Math.max(8, Math.min(24, value[2] * 1.5)),
-          itemStyle: { opacity: 0.78, borderColor: "#ffffff", borderWidth: 1.5 },
+          itemStyle: { opacity: 0.78, borderColor: "#202022", borderWidth: 1.5 },
           clip: true
         },
         {
@@ -2054,7 +2062,7 @@ function WeightRelationChart({ runs, weights }: { runs: RunningRecord[]; weights
           yAxisIndex: 1,
           data: weightHeartRateScatter,
           symbolSize: (value: number[]) => Math.max(8, Math.min(24, value[2] * 1.5)),
-          itemStyle: { opacity: 0.7, borderColor: "#ffffff", borderWidth: 1.5 },
+          itemStyle: { opacity: 0.7, borderColor: "#202022", borderWidth: 1.5 },
           clip: true
         }
       ]
@@ -2150,7 +2158,7 @@ function PaceHeartChart({ runs }: { runs: RunningRecord[] }) {
           type: "scatter",
           data: paceHeartScatter,
           symbolSize: (value: number[]) => Math.max(8, Math.min(24, value[2] * 1.5)),
-          itemStyle: { opacity: 0.78, borderColor: "#ffffff", borderWidth: 1.5 },
+          itemStyle: { opacity: 0.78, borderColor: "#202022", borderWidth: 1.5 },
           clip: true
         },
         {
@@ -2260,7 +2268,7 @@ function VolumeChart({ runs }: { runs: RunningRecord[] }) {
           smooth: 0.18,
           symbolSize: 7,
           lineStyle: { width: 2.2 },
-          itemStyle: { borderColor: "#ffffff", borderWidth: 2 },
+          itemStyle: { borderColor: "#202022", borderWidth: 2 },
           clip: true
         }
       ]
@@ -2350,8 +2358,8 @@ function WeightTrendChart({ weights }: { weights: WeightRecord[] }) {
           symbol: "circle",
           symbolSize: 7,
           lineStyle: { width: 2.3 },
-          itemStyle: { borderColor: "#ffffff", borderWidth: 2 },
-          areaStyle: { color: "rgba(23, 107, 156, 0.08)" },
+          itemStyle: { borderColor: "#202022", borderWidth: 2 },
+          areaStyle: { color: "rgba(50, 217, 242, 0.12)" },
           clip: true
         }
       ]
@@ -2853,7 +2861,10 @@ function PredictionPanel({
             ) : null}
           </>
         ) : (
-          <p className="ai-empty-state">当前数据不足，暂时保留现有算法预测。</p>
+          <div className="ai-generate-cta">
+            <p className="ai-empty-state">已按需暂停自动调用。点击按钮才会使用 DeepSeek 额度生成 {prediction.targetDistanceKm.toFixed(1)} km 的智能分析。</p>
+            <button type="button" className="ghost-button" onClick={onRetryAi}>生成智能分析</button>
+          </div>
         )}
       </section>
 
@@ -3156,7 +3167,7 @@ function RunnerProfileMenu({
           {!profileLoaded && <p className="form-message profile-message">个人资料尚未成功加载，请先重试加载。</p>}
           <a className="nav-icon-credit" href="/nav-icon-credits.html" target="_blank" rel="noopener noreferrer">图标署名</a>
           <button type="button" className="ghost-button profile-logout-action" onClick={onLogout}>退出账户</button>
-          {message && <p className="form-message profile-message">{message}</p>}
+          {message && <p className={`form-message profile-message${isErrorMessage(message) ? " is-error" : ""}`}>{message}</p>}
         </form>
         <section className="deepseek-settings" aria-labelledby="deepseek-settings-title">
           <div className="deepseek-settings-heading">
@@ -3200,7 +3211,7 @@ function RunnerProfileMenu({
               ) : null}
             </div>
           </form>
-          {keyMessage ? <p className="form-message profile-message">{keyMessage}</p> : null}
+          {keyMessage ? <p className={`form-message profile-message${isErrorMessage(keyMessage) ? " is-error" : ""}`}>{keyMessage}</p> : null}
           <DeepPromptEditor
             id="profile-analysis-prompt"
             value={deepPrompt}
@@ -3992,7 +4003,7 @@ function RunForm({
             ))}
           </div>
         )}
-        {message && <p className="form-message wide">{message}</p>}
+        {message && <p className={`form-message wide${isErrorMessage(message) ? " is-error" : ""}`}>{message}</p>}
         <div className="run-save-bar wide">
           <button className="primary-button" disabled={busy || importBusy || importConflicts.length > 0 || Boolean(importReport?.blocked || importReport?.needsDistance)}>
             {busy ? "保存中..." : editingRun ? "确认更新记录" : "保存跑步记录"}
@@ -4194,7 +4205,7 @@ function ShoeLibrary({
             {busy ? "保存中..." : editingShoe ? "保存修改" : "添加跑鞋"}
           </button>
         </form>}
-        {message && <p className="form-message" role="status">{message}</p>}
+        {message && <p className={`form-message${isErrorMessage(message) ? " is-error" : ""}`} role="status">{message}</p>}
       </section>
 
       {deleteFailure && (
@@ -4335,7 +4346,7 @@ function WeightForm({
           <input value={weightKg} onChange={(event) => setWeightKg(event.target.value)} inputMode="decimal" required disabled={busy} />
         </label>
         <button className="primary-button" disabled={busy}>{busy ? "保存中..." : editingWeight ? "确认更新体重" : "保存体重"}</button>
-        {message && <p className="form-message wide" role="status">{message}</p>}
+        {message && <p className={`form-message wide${isErrorMessage(message) ? " is-error" : ""}`} role="status">{message}</p>}
       </form>
     </section>
   );
@@ -4808,13 +4819,17 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     setAiLoading(true);
     const timer = window.setTimeout(() => { void api.aiPrediction({
       kind: "current",
+      cacheOnly: true,
       targetDistanceKm: predictionDistance,
       targetFinishSec: aiTargetFinishSec,
       targetDate: aiTargetDate
     }).then((result) => {
       if (isCurrent()) {
         setProCacheStatus(result.proCacheStatus ?? "missing");
-        if (result.analysis.kind === "deep") {
+        if (!result.analysis) {
+          setAiAnalysis(null);
+          setDeepAnalysis(null);
+        } else if (result.analysis.kind === "deep") {
           setDeepAnalysis(result.analysis);
           if (result.standard) setAiAnalysis(result.standard);
         } else {
@@ -4823,7 +4838,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
         }
       }
     }).catch((error) => {
-      if (isCurrent()) setAiError(error instanceof Error ? error.message : "AI 分析生成失败。");
+      if (isCurrent()) setAiError(error instanceof Error ? error.message : "AI 分析缓存读取失败。");
     }).finally(() => {
       if (isCurrent()) setAiLoading(false);
     }); }, 200);
@@ -4832,6 +4847,40 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
       if (version === aiRequestVersion.current) aiRequestVersion.current += 1;
     };
   }, [aiContext,aiRetry]);
+
+  async function requestCurrentAiAnalysis(): Promise<void> {
+    const context = currentAiContext.current;
+    if (!dashboardMounted.current || context.activeView !== "prediction" || !context.configured || context.predictionStatus !== "ready") return;
+    const version = ++aiRequestVersion.current;
+    const isCurrent = () => dashboardMounted.current && version === aiRequestVersion.current && currentAiContext.current === context;
+    setAiError("");
+    setDeepError("");
+    setAiLoading(true);
+    try {
+      const result = await api.aiPrediction({
+        kind: "current",
+        targetDistanceKm: context.targetDistance,
+        targetFinishSec: context.targetFinishSec,
+        targetDate: context.targetDate
+      });
+      if (!isCurrent()) return;
+      setProCacheStatus(result.proCacheStatus ?? "missing");
+      if (!result.analysis) {
+        setAiAnalysis(null);
+        setDeepAnalysis(null);
+      } else if (result.analysis.kind === "deep") {
+        setDeepAnalysis(result.analysis);
+        if (result.standard) setAiAnalysis(result.standard);
+      } else {
+        setAiAnalysis(result.analysis);
+        setDeepAnalysis(null);
+      }
+    } catch (error) {
+      if (isCurrent()) setAiError(error instanceof Error ? error.message : "AI 分析生成失败。");
+    } finally {
+      if (isCurrent()) setAiLoading(false);
+    }
+  }
 
   useEffect(() => {
     if (!pendingDeepRequest) return;
@@ -4866,7 +4915,8 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
       if (!isCurrent()) return;
       setDeepseekStatus(result.deepseek);
       setDeepPrompt(result.deepseek.customPrompt);
-      if (regenerate && samePredictionInput(currentAiContext.current, context) && result.deepseek.configured && context.predictionStatus === "ready") {
+      if (regenerate && currentAiContext.current.activeView === "prediction" && (aiAnalysis || deepAnalysis) &&
+        samePredictionInput(currentAiContext.current, context) && result.deepseek.configured && context.predictionStatus === "ready") {
         setPendingDeepRequest({ context, force: true, promptVersion: version });
       }
     } catch (error) {
@@ -4901,9 +4951,11 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
       setDeepPhase("finalizing");
       await new Promise((resolve) => window.setTimeout(resolve, 320));
       if (!isCurrent()) return;
-      if (result.analysis.kind === "deep") setDeepAnalysis(result.analysis);
+      if (result.analysis?.kind === "deep") {
+        setDeepAnalysis(result.analysis);
+        setProCacheStatus("restored");
+      }
       if (result.standard) setAiAnalysis(result.standard);
-      if (result.analysis.kind === "deep") setProCacheStatus("restored");
     } catch (error) {
       if (!isCurrent()) return;
       setDeepError(error instanceof Error ? error.message : "深度分析生成失败。");
@@ -5296,7 +5348,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               setPromptError("");
             }}
             onSaveDeepPrompt={saveDeepPrompt}
-            onRequestDeepAnalysis={requestDeepAnalysis} onRetryAi={()=>setAiRetry(n=>n+1)}
+            onRequestDeepAnalysis={requestDeepAnalysis} onRetryAi={() => { void requestCurrentAiAnalysis(); }}
           />}
         </section>
       )}
