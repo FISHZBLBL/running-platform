@@ -12,3 +12,13 @@ export function stadiumPoint(progress:number,r=118){
  s-=Math.PI*r;if(s<HALF*2)return [-r,-HALF+s];
  s-=HALF*2;const a=Math.PI-s/r;return [r*Math.cos(a),HALF+r*Math.sin(a)];
 }
+// The runner travels in metres (so a bend is no faster than a straight).
+// A cubic ease-out sweeps 58% of the distance in Q1, then 30%, 11%, 2%.
+// Short updates take less time than the full two-lap replay.
+export function trackMotion(start:number,target:number,elapsedMs:number){
+ const distance=target-start;
+ const duration=600+1200*Math.sqrt(Math.min(1,Math.max(0,distance)/800));
+ if(distance<=0||elapsedMs>=duration)return {position:target,done:true};
+ const t=Math.max(0,elapsedMs)/duration;
+ return {position:start+distance*(1-(1-t)**3),done:false};
+}

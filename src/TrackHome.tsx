@@ -1,8 +1,8 @@
-import {useEffect,useMemo,useRef,useState} from "react";
+import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import {ChevronLeft,ChevronRight,Plus} from "lucide-react";
 import {buildWeekSummary,calendarDateFromDateTime,runLocalDate} from "@shared/runDates";
 import type {RunningRecord} from "@shared/types";
-import {lapLabel,meters,shiftDate,stadiumPoint} from "./trackMath";
+import {lapLabel,meters,shiftDate,stadiumPoint,trackMotion} from "./trackMath";
 const lanes=[{r:132,c:'#ff3677',n:136},{r:122,c:'#f3e924',n:129},{r:112,c:'#a5f224',n:122},{r:102,c:'#22dbeb',n:115}];
 const dots=lanes.map(({r,c,n})=>Array.from({length:n},(_,i)=>{const [x,y]=stadiumPoint(i/n,r);return <circle key={i} cx={x} cy={y} r="2.75" fill={c}/>;}));
 // Rounded LED segments perforated by a fine dot matrix, scalable without bitmap assets.
@@ -16,14 +16,28 @@ function Display({text}:{text:string}) {
 const memory=new Map<string,number>();
 function Track({distance,identity,status}:{distance:number;identity:string;status:string}) {
  const total=meters(distance), [pos,setPos]=useState(total),[replay,setReplay]=useState(0),last=useRef(0);
- useEffect(()=>{if(status){setPos(0);return;}const manual=replay!==last.current;last.current=replay;
- const prev=memory.get(identity);const reduce=window.matchMedia('(prefers-reduced-motion: reduce)');let raf=0;
- const finish=()=>{cancelAnimationFrame(raf);setPos(total);memory.set(identity,total)};
- if(reduce.matches||total===0||(!manual&&prev===total)){finish();return;}
- const start=manual||prev===undefined?Math.max(0,total-800):Math.max(0,Math.min(total,Math.max(prev,total-800)));
- if(start===total){finish();return;}let ts:number|null=null;setPos(start);
- const tick=(now:number)=>{ts??=now;const f=Math.min(1,(now-ts)/2200);setPos(start+(total-start)*(1-(1-f)**1.4));if(f<1)raf=requestAnimationFrame(tick);else finish()};
- const changed=()=>{if(reduce.matches)finish()};reduce.addEventListener('change',changed);raf=requestAnimationFrame(tick);return()=>{cancelAnimationFrame(raf);reduce.removeEventListener('change',changed)};
+ // Synchronize a week change before paint so the previous week's position never flashes.
+ useLayoutEffect(()=>{
+   if(status){setPos(0);return;}
+   const manual=replay!==last.current;last.current=replay;
+   const prev=memory.get(identity),reduce=window.matchMedia('(prefers-reduced-motion: reduce)');
+   const start=manual||prev===undefined?Math.max(0,total-800):Math.min(total,Math.max(prev,total-800));
+   let raf=0,stopped=false,epoch:number|undefined;
+   const finish=()=>{stopped=true;cancelAnimationFrame(raf);setPos(total);memory.set(identity,total)};
+   if(reduce.matches||document.hidden||start===total){finish();return;}
+   const tick=(now:number)=>{
+     if(stopped)return;
+     if(reduce.matches||document.hidden){finish();return;}
+     epoch??=now;
+     const {position,done}=trackMotion(start,total,now-epoch);
+     if(done){finish();return;}
+     setPos(position);raf=requestAnimationFrame(tick);
+   };
+   const preference=()=>{if(reduce.matches)finish()};
+   const visibility=()=>{if(document.hidden)finish()};
+   setPos(start);reduce.addEventListener('change',preference);document.addEventListener('visibilitychange',visibility);
+   raf=requestAnimationFrame(tick);
+   return ()=>{stopped=true;cancelAnimationFrame(raf);reduce.removeEventListener('change',preference);document.removeEventListener('visibilitychange',visibility)};
  },[total,identity,replay,status]);
  const ended=pos>=total;const [px,py]=stadiumPoint(pos/400,112);const [fx,fy]=stadiumPoint(0,132);
  return <button type="button" className={"c1-track"+(distance>=100?" c1-track--wide-value":"")} onClick={()=>setReplay(s=>s+1)} disabled={!!status||total===0} aria-label={status||('跑量 '+distance.toFixed(1)+' 公里，折合 '+lapLabel(total)+' 圈。点击重播所选周的末段里程。')}><svg className="c1-stadium" aria-hidden="true" viewBox="-188 -235 376 470"><defs><radialGradient id="c1-light"><stop stopColor="#fff"/><stop offset=".17" stopColor="#edff98"/><stop offset=".35" stopColor="#b5f51d" stopOpacity=".7"/><stop offset="1" stopColor="#b5f51d" stopOpacity="0"/></radialGradient><pattern id="c1-flag" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="8" height="8" fill="#292a29"/><path fill="#f6f6f6" d="M0 0h4v4H0zM4 4h4v4H4z"/></pattern></defs><g transform="rotate(15)">{dots.map((ring,i)=><g key={i}>{ring}</g>)}<g transform={'translate('+fx+' '+fy+')'}><path stroke="#eee" strokeWidth="2" d="M0 6v-31"/><path d="M1 -24q5 -4 10 0t11 -1v13q-6 4 -11 1t-10 0z" fill="url(#c1-flag)"/></g><circle cx={px} cy={py} r="18" fill="url(#c1-light)"/><circle cx={px} cy={py} r="4" fill="#fff"/></g></svg><span className="c1-track-label" aria-hidden="true">{status?<strong>{status}</strong>:<><Display text={ended?lapLabel(total):String(Math.floor(pos/400))}/><span className="c1-laps">等效圈</span><span className="c1-track-distance"><span className="c1-distance-km">{distance.toFixed(1)} km</span> <i>·</i> <span className="c1-lap-unit">400 m/圈</span></span></>}</span></button>
