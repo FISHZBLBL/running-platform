@@ -45,7 +45,7 @@ export function requireSameOrigin(req: Request): void {
   const origin = req.headers.get("origin");
   if (!origin) {
     if (!isCloudFunctionRuntime()) return;
-    const error = new Error("请求缺少来源信息，已拒绝登录或注册操作。");
+    const error = new Error("请求缺少来源信息，已拒绝该操作。");
     (error as Error & { status: number }).status = 403;
     throw error;
   }
@@ -61,7 +61,7 @@ export function requireSameOrigin(req: Request): void {
     throw error;
   }
   if (requestOrigin !== suppliedOrigin) {
-    const error = new Error("请求来源与本站不一致，已拒绝登录或注册操作。");
+    const error = new Error("请求来源与本站不一致，已拒绝该操作。");
     (error as Error & { status: number }).status = 403;
     throw error;
   }

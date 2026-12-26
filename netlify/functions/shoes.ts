@@ -2,7 +2,7 @@ import type { Config } from "@netlify/functions";
 import { validateShoePayload } from "../../shared/validation";
 import { requireUsername } from "./_shared/auth";
 import { listShoes, saveShoe } from "./_shared/data";
-import { errorResponse, json, methodNotAllowed, parseJson } from "./_shared/responses";
+import { errorResponse, json, methodNotAllowed, parseJson, requireJsonRequest, requireSameOrigin } from "./_shared/responses";
 
 export default async function shoes(req: Request): Promise<Response> {
   try {
@@ -11,6 +11,8 @@ export default async function shoes(req: Request): Promise<Response> {
       return json({ shoes: await listShoes(username) });
     }
     if (req.method === "POST") {
+      requireSameOrigin(req);
+      requireJsonRequest(req);
       const shoe = validateShoePayload(await parseJson(req), undefined, username);
       await saveShoe(username, shoe);
       return json({ shoe }, { status: 201 });

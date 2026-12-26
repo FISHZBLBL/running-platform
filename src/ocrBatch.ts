@@ -206,8 +206,11 @@ export function buildImportBatch(pages: ImportPage[], distanceHint?: string, ref
         // A tall scroll screenshot can place the weather below the split table.
         // Its weather is independent from that table and the overview metrics.
         const normalized = page.text.normalize("NFKC");
-        const regions = heading >= 0 ? [normalized.slice(0, heading), normalized.slice(heading), normalized] : [normalized];
-        for (const region of regions.filter((text) => weatherMarker.test(text))) {
+        const splitRegions = heading >= 0
+          ? [normalized.slice(0, heading), normalized.slice(heading)].filter((text) => weatherMarker.test(text))
+          : [];
+        const regions = splitRegions.length > 0 ? splitRegions : [normalized];
+        for (const region of regions) {
           const weather = extractRunDraftFromText(region, referenceDate);
           for (const key of weatherKeys) record(observations, key, weather[key], source);
         }

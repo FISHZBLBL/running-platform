@@ -758,16 +758,16 @@ function extractWeather(text: string): RunOcrPatch {
   //     天气    湿度    空气质量
   // Only look immediately above this precise label sequence. A missing AQI
   // is not replaced by a clock, a distance, or another number on the page.
-  const reverseLabels = /(?:天气|氣象|天氣|气象|温度|氣溫|weather|temperature)\s*(?:湿度|濕度|humidity)\s*(?:空气质量(?:指数)?|空氣品質(?:指數)?|AQI|air\s*quality(?:\s*index)?)/i.exec(normalized);
+  const reverseLabels = /(?:天气|氣象|天氣|气象|温度|氣溫|weather|temperature)\s*(?:湿度|濕度|humidity)(?:\s*(?:空气质量(?:指数)?|空氣品質(?:指數)?|AQI|air\s*quality(?:\s*index)?))?/i.exec(normalized);
   const preceding = reverseLabels?.index === undefined
     ? ""
     : normalized.slice(0, reverseLabels.index).trimEnd().split(/\r?\n/).at(-1) ?? "";
   const reverseTemperature = preceding.match(tempInPanel)?.[1];
   const reverseHumidity = preceding.match(humidInPanel)?.[1];
   // Require an intact humidity unit before any bare AQI number in this
-  // value row, and no other digits or units after it. Icons may be OCRed
-  // as punctuation or symbols, but a date/time/distance is not an AQI.
-  const reverseAqi = preceding.match(/\d{1,3}(?:\.\d+)?\s*%[^\d\r\n:\u4e00-\u9fff]{0,14}(\d{1,3})\s*$/)?.[1];
+  // value row, and allow optional Chinese/English air-quality rating words.
+  const aqiSuffix = "(?:\\s*(?:优|優|良|好|中等|差|轻度污染|輕度污染|中度污染|重度污染|严重污染|嚴重污染|good|moderate|poor|fair|unhealthy))?\\s*$";
+  const reverseAqi = preceding.match(new RegExp("\\d{1,3}(?:\\.\\d+)?\\s*%[^\\d\\r\\n:\\u4e00-\\u9fff]{0,14}(\\d{1,3})" + aqiSuffix, "i"))?.[1];
   const result: RunOcrPatch = {};
   const t = pick(
     region.match(new RegExp(labelled(tempLabel, temperature).source + "(?!\\s*°?\\s*F\\b)", "i"))?.[1] ??

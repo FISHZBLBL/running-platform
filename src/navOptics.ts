@@ -164,7 +164,7 @@ export function createOptics(nav: HTMLElement) {
   if (!window.Path2D || (device.deviceMemory ?? 8) <= 2 || (device.hardwareConcurrency || 8) <= 2) return;
   const canvas = nav.querySelector("canvas")!;
   const buttons = [...nav.querySelectorAll("button")];
-  let frame = 0, release = 0, slow = 0, disabled = false;
+  let frame = 0, release = 0, slow = 0, disabled = false, cooldownUntil = 0;
   let tapTimer = 0, contact = 0;
   let spring = createNavSpring();
   let geometry: ReturnType<typeof prepare> | undefined;
@@ -201,8 +201,9 @@ export function createOptics(nav: HTMLElement) {
   }
   function draw() {
     frame = 0;
-    if (disabled || prefs.matches || document.hidden) return clear();
-    const start = performance.now();
+    const now = performance.now();
+    if (disabled || now < cooldownUntil || prefs.matches || document.hidden) return clear();
+    const start = now;
     const power = release ? 1 - smooth((start - release) / 220) : 1;
     if (!power) return clear();
     try {
@@ -229,11 +230,13 @@ export function createOptics(nav: HTMLElement) {
       const center = Math.min(bounds.width + 8 - half, Math.max(half - 8, target + pose.offset));
       nav.style.setProperty("--nav-offset", (center - target) + "px");
       nav.style.setProperty("--nav-scale", pose.x + "," + pose.y);
+      const warpStart = performance.now();
       warp(source, output, map, center, pose.x / heldScale.x, pose.y / heldScale.y, power);
       ctx.putImageData(output, 0, 0);
+      const warpMs = performance.now() - warpStart;
       nav.dataset.refracting = "";
-      slow = performance.now() - start > 14 ? slow + 1 : 0;
-      if (slow >= 3) { disabled = true; clear(); }
+      slow = warpMs > 14 ? slow + 1 : 0;
+      if (slow >= 3) { cooldownUntil = performance.now() + 3000; slow = 0; clear(); }
       else if (release || pose.moving) schedule();
     } catch {
       // Missing or lost canvas, restricted readback, unsupported SVG, etc.
@@ -242,12 +245,12 @@ export function createOptics(nav: HTMLElement) {
     }
   }
   function schedule() {
-    if (!frame && !disabled && !prefs.matches) frame = requestAnimationFrame(draw);
+    if (!frame && !disabled && performance.now() >= cooldownUntil && !prefs.matches) frame = requestAnimationFrame(draw);
   }
   function disable() { disabled = true; clear(); }
   function settle(tap = false) {
     window.clearTimeout(tapTimer);
-    if (disabled || prefs.matches || document.hidden) return clear();
+    if (disabled || performance.now() < cooldownUntil || prefs.matches || document.hidden) return clear();
     // A tap may finish before the first frame. Keep the press visible briefly
     // without a paint loop. A new contact always supersedes this timeout.
     const remaining = contact + 115 - performance.now();

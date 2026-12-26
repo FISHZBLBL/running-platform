@@ -53,8 +53,7 @@ async function register(req: Request): Promise<Response> {
   }
   const existing = await getProfile(username);
   if (existing) {
-    const passwordMatches = await comparePassword(payload.password, existing.passwordHash);
-    return json({ error: passwordMatches ? "该用户名已存在，请直接登录。" : "该用户名已存在。" }, { status: 409 });
+    return json({ error: "该用户名已存在，请直接登录或更换用户名。" }, { status: 409 });
   }
 
   const now = new Date().toISOString();
@@ -65,9 +64,7 @@ async function register(req: Request): Promise<Response> {
     updatedAt: now
   };
   if (!(await createProfile(profile))) {
-    const concurrent = await getProfile(username);
-    const passwordMatches = concurrent ? await comparePassword(payload.password, concurrent.passwordHash) : false;
-    return json({ error: passwordMatches ? "该用户名已存在，请直接登录。" : "该用户名已存在。" }, { status: 409 });
+    return json({ error: "该用户名已存在，请直接登录或更换用户名。" }, { status: 409 });
   }
   return json(
     { user: { username } },

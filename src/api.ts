@@ -11,7 +11,7 @@ import type {
   WeightRecord
 } from "@shared/types";
 import { buildPrediction } from "@shared/predictions";
-import { validatePredictionTargetPatch, validateWeightPayload } from "@shared/validation";
+import { validatePredictionTargetPatch, validateRunPayload, validateRunnerProfilePayload, validateWeightPayload } from "@shared/validation";
 
 type LocalUser = PublicUser & {
   password: string;
@@ -19,6 +19,7 @@ type LocalUser = PublicUser & {
 
 type LocalState = {
   sessionUsername: string | null;
+  loggedOut?: boolean;
   localSeedVersion: string | null;
   users: LocalUser[];
   runsByUser: Record<string, RunningRecord[]>;
@@ -32,6 +33,12 @@ const LOCAL_PREVIEW_USERNAME = "local-preview";
 
 function isLocalPreviewHost() {
   const host = window.location.hostname;
+  if (window.location.port === "8888") return false;
+  if (typeof window.location.search === "string" && new URLSearchParams(window.location.search).get("api") === "live") {
+    return false;
+  }
+  const env = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
+  if (env?.VITE_USE_LIVE_API === "true") return false;
   return (
     host === "localhost" ||
     host === "127.0.0.1" ||
@@ -44,6 +51,7 @@ function isLocalPreviewHost() {
 function readLocalState(): LocalState {
   const fallback: LocalState = {
     sessionUsername: null,
+    loggedOut: false,
     localSeedVersion: null,
     users: [],
     runsByUser: {},
@@ -55,6 +63,7 @@ function readLocalState(): LocalState {
     const parsed = JSON.parse(localStorage.getItem(LOCAL_STATE_KEY) ?? "{}") as Partial<LocalState>;
     return {
       sessionUsername: typeof parsed.sessionUsername === "string" ? parsed.sessionUsername : null,
+      loggedOut: parsed.loggedOut === true,
       localSeedVersion: typeof parsed.localSeedVersion === "string" ? parsed.localSeedVersion : null,
       users: Array.isArray(parsed.users) ? parsed.users : [],
       runsByUser: parsed.runsByUser && typeof parsed.runsByUser === "object" ? parsed.runsByUser : {},
@@ -142,12 +151,16 @@ async function localPreviewRequest<T>(path: string, init: RequestInit = {}): Pro
   const jsonBody = typeof init.body === "string" ? JSON.parse(init.body) : {};
 
   if (url.pathname === "/api/me") {
-    const user = ensureLocalPreviewSession(state);
+    if (state.loggedOut) {
+      return { user: null } as T;
+    }
+    const user = state.sessionUsername ? { username: state.sessionUsername } : ensureLocalPreviewSession(state);
     await hydrateLocalPreviewSeed(state);
     return { user } as T;
   }
   if (url.pathname === "/api/auth/logout") {
     state.sessionUsername = null;
+    state.loggedOut = true;
     writeLocalState(state);
     return { ok: true } as T;
   }
@@ -158,9 +171,10 @@ async function localPreviewRequest<T>(path: string, init: RequestInit = {}): Pro
     if (!username || !password) throw new Error("请输入用户名和密码。");
     if (inviteCode !== "local-preview-only") throw new Error("本地预览邀请码不正确。");
     if (password.length < 6) throw new Error("密码至少需要 6 位。");
-    if (state.users.some((user) => user.username === username)) throw new Error("用户名已存在。");
+    if (state.users.some((user) => user.username === username)) throw new Error("该用户名已存在，请直接登录或更换用户名。");
     state.users.push({ username, password });
     state.sessionUsername = username;
+    state.loggedOut = false;
     state.runsByUser[username] ??= [];
     state.shoesByUser[username] ??= [];
     state.weightsByUser[username] ??= [];
@@ -174,6 +188,7 @@ async function localPreviewRequest<T>(path: string, init: RequestInit = {}): Pro
     const user = state.users.find((item) => item.username === username && item.password === password);
     if (!user) throw new Error("本地预览账户不存在或密码不正确。");
     state.sessionUsername = username;
+    state.loggedOut = false;
     writeLocalState(state);
     return { user: { username } } as T;
   }
@@ -201,27 +216,8 @@ async function localPreviewRequest<T>(path: string, init: RequestInit = {}): Pro
     throw new Error("DeepSeek 智能服务需要通过 npm run netlify:dev 启动，纯 Vite 预览不会保存 API Key。");
   }
   if (url.pathname === "/api/runner-profile" && method === "PUT") {
-    const now = new Date().toISOString();
     const existing = state.runnerProfilesByUser[username];
-    const profile: RunnerProfile = {
-      birthDate: typeof jsonBody.birthDate === "string" && jsonBody.birthDate ? jsonBody.birthDate : null,
-      sex: typeof jsonBody.sex === "string" && jsonBody.sex ? (jsonBody.sex as RunnerProfile["sex"]) : null,
-      heightCm: Number.isFinite(Number(jsonBody.heightCm)) && jsonBody.heightCm !== null && jsonBody.heightCm !== "" ? Number(jsonBody.heightCm) : null,
-      restingHeartRateBpm:
-        Number.isFinite(Number(jsonBody.restingHeartRateBpm)) && jsonBody.restingHeartRateBpm !== null && jsonBody.restingHeartRateBpm !== ""
-          ? Number(jsonBody.restingHeartRateBpm)
-          : null,
-      measuredMaxHeartRateBpm:
-        Number.isFinite(Number(jsonBody.measuredMaxHeartRateBpm)) && jsonBody.measuredMaxHeartRateBpm !== null && jsonBody.measuredMaxHeartRateBpm !== ""
-          ? Number(jsonBody.measuredMaxHeartRateBpm)
-          : null,
-      predictionTarget:
-        jsonBody.predictionTarget && typeof jsonBody.predictionTarget === "object"
-          ? jsonBody.predictionTarget as RunnerProfile["predictionTarget"]
-          : existing?.predictionTarget ?? null,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now
-    };
+    const profile = validateRunnerProfilePayload(jsonBody, existing ?? undefined);
     state.runnerProfilesByUser[username] = profile;
     writeLocalState(state);
     return { profile } as T;
@@ -231,13 +227,15 @@ async function localPreviewRequest<T>(path: string, init: RequestInit = {}): Pro
     return { runs: [...state.runsByUser[username]].sort((a, b) => new Date(b.dateTime).getTime() - new Date(a.dateTime).getTime()) } as T;
   }
   if (url.pathname === "/api/runs" && method === "POST") {
-    const run = jsonBody as RunningRecord;
+    const run = validateRunPayload(jsonBody);
     state.runsByUser[username] = [run, ...state.runsByUser[username].filter((item) => item.id !== run.id)];
     writeLocalState(state);
     return { run } as T;
   }
   if (url.pathname.startsWith("/api/runs/") && method === "PUT") {
-    const run = jsonBody as RunningRecord;
+    const runId = decodeURIComponent(url.pathname.replace("/api/runs/", ""));
+    const existing = state.runsByUser[username].find((item) => item.id === runId);
+    const run = validateRunPayload({ ...jsonBody, id: runId }, existing);
     state.runsByUser[username] = [run, ...state.runsByUser[username].filter((item) => item.id !== run.id)];
     writeLocalState(state);
     return { run } as T;

@@ -1,7 +1,7 @@
 import type { Config } from "@netlify/functions";
 import { screenshotKey, validateObjectId } from "../../shared/cosKeys";
 import { requireUsername } from "./_shared/auth";
-import { errorResponse, json, methodNotAllowed } from "./_shared/responses";
+import { errorResponse, json, methodNotAllowed, requireSameOrigin } from "./_shared/responses";
 import { storage } from "./_shared/storage";
 
 const MAX_FILES_PER_REQUEST = 6;
@@ -17,6 +17,7 @@ const IMAGE_EXTENSIONS: Record<string, string> = {
 export default async function uploads(req: Request): Promise<Response> {
   try {
     if (req.method !== "POST") return methodNotAllowed();
+    requireSameOrigin(req);
     const username = requireUsername(req);
     const form = await req.formData();
     const runId = String(form.get("runId") ?? "");

@@ -2,7 +2,7 @@ import type { Config } from "@netlify/functions";
 import { validateRunPayload } from "../../shared/validation";
 import { requireUsername } from "./_shared/auth";
 import { deleteRun, getRun, saveRun } from "./_shared/data";
-import { errorResponse, json, methodNotAllowed, parseJson } from "./_shared/responses";
+import { errorResponse, json, methodNotAllowed, parseJson, requireJsonRequest, requireSameOrigin } from "./_shared/responses";
 
 export default async function runById(req: Request, context: { params?: { id?: string } }): Promise<Response> {
   try {
@@ -16,6 +16,8 @@ export default async function runById(req: Request, context: { params?: { id?: s
       return run ? json({ run }) : json({ error: "Run not found." }, { status: 404 });
     }
     if (req.method === "PUT") {
+      requireSameOrigin(req);
+      requireJsonRequest(req);
       const existing = await getRun(username, runId);
       const body = await parseJson(req);
       const payload = typeof body === "object" && body !== null ? body : {};
@@ -24,6 +26,7 @@ export default async function runById(req: Request, context: { params?: { id?: s
       return json({ run });
     }
     if (req.method === "DELETE") {
+      requireSameOrigin(req);
       await deleteRun(username, runId);
       return json({ ok: true });
     }

@@ -9,9 +9,10 @@ import {TrackHome} from "./TrackHome";
 import {GlassNav} from "./GlassNav";
 import {ChevronLeft,ChevronRight,Plus,Activity,Scale,Eye,EyeOff} from "lucide-react";
 import type * as echarts from "echarts";
-import { Component, Fragment, createContext, useContext, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
+import { Component, Fragment, createContext, startTransition, useContext, useDeferredValue, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { buildImportBatch, classifyPage } from "./ocrBatch";
+import { decodeImageForOcr, getOcrWorker, releaseOcrWorkerLater, resetOcrWorker, splitCanvasScale, withOcrTimeout, yieldToMainThread } from "./ocrEngine";
 import "./screenshot-import.css";
 import { classifyGestureDirection, nearestPixelIndex, type GestureDirection } from "./chartInteraction";
 import {
@@ -113,13 +114,15 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   render() {
     if (this.state.error) {
       return (
-        <div className="boot-screen">
-          <div className="panel error-panel">
-            <p className="eyebrow">Preview Error</p>
-            <h1>页面预览出错</h1>
+        <main className="auth-shell">
+          <div className="error-panel-dark" role="alert">
+            <h1>页面出现异常</h1>
             <p>{this.state.error.message}</p>
+            <button type="button" className="auth-submit" onClick={() => window.location.reload()}>
+              重新加载
+            </button>
           </div>
-        </div>
+        </main>
       );
     }
     return this.props.children;
@@ -228,7 +231,9 @@ function draftFromRun(run: RunningRecord): RunDraft {
 }
 
 function parseNumber(value: string, fallback = 0): number {
-  const numberValue = Number(value);
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  const numberValue = Number(trimmed);
   return Number.isFinite(numberValue) ? numberValue : fallback;
 }
 
@@ -753,20 +758,20 @@ function effortCropRectangle(width: number, height: number) {
 }
 
 async function createEffortScoreCanvas(file: File): Promise<HTMLCanvasElement> {
-  const bitmap = await createImageBitmap(file);
-  const rectangle = effortCropRectangle(bitmap.width, bitmap.height);
+  const decoded = await decodeImageForOcr(file);
+  const rectangle = effortCropRectangle(decoded.width, decoded.height);
   const scale = 4;
   const canvas = document.createElement("canvas");
   canvas.width = rectangle.width * scale;
   canvas.height = rectangle.height * scale;
   const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) {
-    bitmap.close();
+    decoded.close();
     throw new Error("无法创建耗能评分识别画布");
   }
   context.imageSmoothingEnabled = false;
   context.drawImage(
-    bitmap,
+    decoded.source,
     rectangle.left,
     rectangle.top,
     rectangle.width,
@@ -776,7 +781,8 @@ async function createEffortScoreCanvas(file: File): Promise<HTMLCanvasElement> {
     canvas.width,
     canvas.height
   );
-  bitmap.close();
+  decoded.close();
+  await yieldToMainThread();
 
   const image = context.getImageData(0, 0, canvas.width, canvas.height);
   for (let index = 0; index < image.data.length; index += 4) {
@@ -792,21 +798,22 @@ async function createEffortScoreCanvas(file: File): Promise<HTMLCanvasElement> {
 }
 
 async function createSplitOcrCanvas(file: File): Promise<HTMLCanvasElement> {
-  const bitmap = await createImageBitmap(file);
-  const isPortraitScreenshot = bitmap.height > bitmap.width * 1.3;
-  const sourceHeight = isPortraitScreenshot ? Math.floor(bitmap.height * 0.68) : bitmap.height;
-  const scale = 1.5;
+  const decoded = await decodeImageForOcr(file);
+  const isPortraitScreenshot = decoded.height > decoded.width * 1.3;
+  const sourceHeight = isPortraitScreenshot ? Math.floor(decoded.height * 0.68) : decoded.height;
+  const scale = splitCanvasScale(decoded.width, sourceHeight);
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(sourceHeight * scale);
+  canvas.width = Math.max(1, Math.round(decoded.width * scale));
+  canvas.height = Math.max(1, Math.round(sourceHeight * scale));
   const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) {
-    bitmap.close();
+    decoded.close();
     throw new Error("无法创建单段增强识别画布");
   }
   context.imageSmoothingEnabled = false;
-  context.drawImage(bitmap, 0, 0, bitmap.width, sourceHeight, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
+  context.drawImage(decoded.source, 0, 0, decoded.width, sourceHeight, 0, 0, canvas.width, canvas.height);
+  decoded.close();
+  await yieldToMainThread();
 
   const image = context.getImageData(0, 0, canvas.width, canvas.height);
   for (let index = 0; index < image.data.length; index += 4) {
@@ -910,28 +917,38 @@ function orderedText(items: PositionedText[], fallback: string) {
   return cleanOcrSpacing(lines.map(l=>l.items.sort((a,b)=>a.x-b.x).map(x=>x.text.trim()).join(" ")).join("\n") || fallback);
 }
 
-async function readWorkoutImages(files: File[], report: (index: number) => void, stillCurrent: () => boolean): Promise<ScreenshotPage[]> {
+async function readWorkoutImages(files: File[], report: (status: string) => void, stillCurrent: () => boolean): Promise<ScreenshotPage[]> {
   const pages: ScreenshotPage[] = [];
   const native = window.TextDetector ? new window.TextDetector() : null;
-  let worker: import("tesseract.js").Worker | undefined;
+  let usedTesseract = false;
   const read = async (source: File | HTMLCanvasElement, digit = false): Promise<string> => {
     if (native) {
-      let bitmap: ImageBitmap | undefined;
+      let decoded: Awaited<ReturnType<typeof decodeImageForOcr>> | undefined;
       try {
-        const detections = await native.detect(source instanceof File ? (bitmap = await createImageBitmap(source)) : source);
+        const detections = await native.detect(source instanceof File ? (decoded = await decodeImageForOcr(source)).source : source);
         const regions = detections.map(item => ({...item, box:(item as TextDetectionResult & { boundingBox?: DOMRect }).boundingBox}));
         const text = orderedText(regions.every(r => !!r.box && !r.rawValue?.trim().includes("\n"))
           ? regions.map(r => ({text:r.rawValue ?? "",x:r.box!.x,y:r.box!.y,h:r.box!.height})) : [],
           detections.map(r=>r.rawValue ?? "").join("\n"));
         if (text) return text;
-      } catch { /* Unsupported native source: use the existing local WASM engine. */ }
-      finally { bitmap?.close(); }
+      } catch { /* Unsupported native source: use the shared local WASM engine. */ }
+      finally { decoded?.close(); }
     }
-    const {createWorker, PSM} = await import("tesseract.js");
-    if (!worker) worker=await createWorker(["eng","chi_sim"]);
-    await worker.setParameters({tessedit_pageseg_mode:digit ? PSM.SINGLE_CHAR : PSM.SINGLE_BLOCK,
-      tessedit_char_whitelist:digit ? "0123456789" : "", preserve_interword_spaces:"1"});
-    const {data} = await worker.recognize(source, {}, {text:true,blocks:!digit});
+    usedTesseract = true;
+    const { PSM } = await import("tesseract.js");
+    const worker = await withOcrTimeout(
+      getOcrWorker((status) => { if (stillCurrent()) report(status); }),
+      "识别引擎加载"
+    );
+    await worker.setParameters({
+      tessedit_pageseg_mode: digit ? PSM.SINGLE_CHAR : PSM.SINGLE_BLOCK,
+      tessedit_char_whitelist: digit ? "0123456789" : "",
+      preserve_interword_spaces: "1"
+    });
+    const { data } = await withOcrTimeout(
+      worker.recognize(source, {}, { text: true, blocks: !digit }),
+      "截图识别"
+    );
     return orderedText((data.blocks??[]).flatMap(b=>b.paragraphs.flatMap(p=>p.lines.flatMap(l=>l.words.map(w=>({
       text:w.text,x:w.bbox.x0,y:w.bbox.y0,h:w.bbox.y1-w.bbox.y0
     }))))), data.text);
@@ -939,7 +956,7 @@ async function readWorkoutImages(files: File[], report: (index: number) => void,
   try {
     for (const [index,file] of files.entries()) {
       if (!stillCurrent()) break;
-      report(index);
+      report(`正在识别第 ${index+1} / ${files.length} 张`);
       const page: ScreenshotPage = {name:`图 ${index+1} · ${file.name}`,text:""};
       try {
         page.text=await read(file);
@@ -963,10 +980,20 @@ async function readWorkoutImages(files: File[], report: (index: number) => void,
           try { page.splitText=await read(await createSplitOcrCanvas(file)); } catch { /* full page remains usable */ }
         }
         if (!page.text.trim() && !page.splitText?.trim()) page.error="没有识别到文字";
-      } catch { page.error="无法读取，请检查图片或手动录入"; }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        if (message.includes("超时")) {
+          page.error = message;
+          await resetOcrWorker();
+        } else {
+          page.error = "无法读取，请检查图片或手动录入";
+        }
+      }
       pages.push(page);
     }
-  } finally { if (worker) await worker.terminate(); }
+  } finally {
+    if (usedTesseract) releaseOcrWorkerLater();
+  }
   return pages;
 }
 
@@ -1039,6 +1066,9 @@ function AuthDialog({ onAuthed }: { onAuthed: (user: PublicUser) => void }) {
           <div>
             <label htmlFor="auth-name">用户名</label>
             <input id="auth-name" name="username" autoCapitalize="none" spellCheck={false} autoComplete="username"
+              pattern={registering ? "[A-Za-z0-9_-]{3,32}" : undefined}
+              title={registering ? "用户名仅支持 3–32 位字母、数字、下划线或短横线" : undefined}
+              placeholder={registering ? "3–32 位字母、数字、_ 或 -" : undefined}
               value={username} onChange={event=>setUsername(event.target.value)} readOnly={busy} required />
           </div>
           <div>
@@ -2652,27 +2682,14 @@ function PredictionPanel({
   onRetryAi:()=>void;
 }) {
   const [backtestPage,setBacktestPage]=useState(1);
-  const [backtestPhase, setBacktestPhase] = useState<"collapsed" | "expanding-latest" | "expanding-history" | "expanded" | "collapsing-history" | "collapsing-latest">("collapsed");
-  const [backtestRevealedCount, setBacktestRevealedCount] = useState(0);
-  const [activeBacktestFlipIndex, setActiveBacktestFlipIndex] = useState<number | null>(null);
-  const backtestFlipTimers = useRef<number[]>([]);
+  const [backtestOpen, setBacktestOpen] = useState(false);
 
-  useEffect(() => () => {
-    backtestFlipTimers.current.forEach((timer) => window.clearTimeout(timer));
-  }, []);
-
-  function expandBacktestHistory() {setBacktestPage(1);setBacktestRevealedCount(3);setBacktestPhase("expanded");}
-  function collapseBacktestHistory() {setBacktestRevealedCount(0);setBacktestPhase("collapsed");}
+  function expandBacktestHistory() {setBacktestPage(1);setBacktestOpen(true);}
+  function collapseBacktestHistory() {setBacktestOpen(false);}
 
   if (!prediction) {
     return <div className="panel muted-panel">等待预测数据...</div>;
   }
-  const modeTitle =
-    mode === "distance-date"
-      ? "距离达成预测"
-      : mode === "finish-date"
-        ? "目标用时达成预测"
-        : "指定日期完赛预测";
   const primaryLabel =
     mode === "distance-date" ? "距离达成日期" : mode === "finish-date" ? "预计达标日期" : "预计最快完赛";
   const primaryValue =
@@ -2734,9 +2751,10 @@ function PredictionPanel({
   const backtestEntries = [...backtest.entries].reverse();
   const latestBacktestEntries = backtestEntries.slice(0, 3);
   const historyBacktestEntries = backtestEntries.slice(latestBacktestEntries.length);
-  const backtestIsOpen = backtestPhase !== "collapsed";
-  const backtestIsAnimating = backtestPhase !== "collapsed" && backtestPhase !== "expanded";
-  const showHistoryBacktestEntries = backtestPhase === "expanding-history" || backtestPhase === "expanded" || backtestPhase === "collapsing-history";
+  const totalBacktestPages = Math.max(1, Math.ceil(historyBacktestEntries.length / 5));
+  const safeBacktestPage = Math.min(backtestPage, totalBacktestPages);
+  const backtestIsOpen = backtestOpen;
+  const showHistoryBacktestEntries = backtestOpen;
   return (
     <section className="panel prediction-panel prediction-fusion-panel">
       <div className="prediction-core">
@@ -2753,6 +2771,11 @@ function PredictionPanel({
               <small>当前最长 {prediction.longestDistanceKm.toFixed(1)} km</small>
             </div>
           </div>
+          {prediction.warnings.length > 0 && (
+            <div className="prediction-warnings" role="note" aria-label="预测提示">
+              {prediction.warnings.map((warning) => <p key={warning}>{warning}</p>)}
+            </div>
+          )}
           <details className="c1-disclosure c1-key-metrics"><summary>预测依据</summary><div className="prediction-key-metrics">
             <div><span>速度能力</span><strong>VDOT {vdotRangeText}</strong></div>
             <div><span>距离准备</span><strong>目标覆盖 {coveragePercent}%</strong></div>
@@ -2843,7 +2866,7 @@ function PredictionPanel({
             {proCacheStatus === "target-date-required" ? <p className="ai-boundary-note">请先在上方选择“目标距离 + 达成日期”并点击“保存目标”；Pro 才会生成按周训练计划。</p> : null}
             {proCacheStatus === "target-date-passed" ? <p className="ai-boundary-note">目标比赛日期已过，请先修改为未来日期后再生成 Pro 训练计划。</p> : null}
             <FlashAnalysisContent analysis={aiAnalysis} />
-            <FlashTrainingPlanContent recommendations={flashTrainingRecommendations} warnings={prediction.warnings} />
+            <FlashTrainingPlanContent recommendations={flashTrainingRecommendations} warnings={[]} />
             <DeepPromptEditor
               id="prediction-flash-analysis-prompt"
               value={deepPrompt}
@@ -2918,7 +2941,6 @@ function PredictionPanel({
                   aria-expanded={backtestIsOpen}
                   aria-controls="prediction-backtest-history"
                   onClick={backtestIsOpen ? collapseBacktestHistory : expandBacktestHistory}
-                  disabled={backtestIsAnimating}
                 >
                   <span>全部参与回测的数据</span><strong>{backtest.sampleCount} 条</strong>
                 </button>
@@ -2936,9 +2958,9 @@ function PredictionPanel({
                   className="backtest-records-stage"
                 >
                   <div className="backtest-latest-list" aria-label="最近三条历史回测">
-                    {latestBacktestEntries.map((entry, index) => (
-                      <div key={entry.runId} className={`backtest-reveal-row${activeBacktestFlipIndex === index ? " is-flipping" : ""}${backtestPhase === "collapsing-latest" ? " is-collapsing" : ""}`}>
-                        {index < backtestRevealedCount ? (
+                    {latestBacktestEntries.map((entry) => (
+                      <div key={entry.runId} className="backtest-reveal-row">
+                        {backtestOpen ? (
                           <BacktestDetailRow entry={entry} />
                         ) : (
                           <div className="backtest-latest-row">
@@ -2957,19 +2979,15 @@ function PredictionPanel({
                     <>
                       <p className="backtest-history-intro">每次预测只使用该日期之前的跑步和回测样本。</p>
                       <div id="prediction-backtest-history-list" className="backtest-history-list" aria-label="其余参与回测的数据">
-                        {historyBacktestEntries.slice((backtestPage-1)*5,backtestPage*5).map((entry, index) => (
-                          <div
-                            key={entry.runId}
-                              className={`backtest-history-shutter${backtestPhase === "expanding-history" ? " is-opening" : backtestPhase === "collapsing-history" ? " is-closing" : ""}`}
-                              style={{ animationDelay: `${backtestPhase === "collapsing-history" ? (historyBacktestEntries.length - index - 1) * 48 : index * 95}ms` }}
-                          >
+                        {historyBacktestEntries.slice((safeBacktestPage-1)*5,safeBacktestPage*5).map((entry) => (
+                          <div key={entry.runId} className="backtest-history-shutter">
                             <div className="backtest-history-shutter-content">
                               <BacktestDetailRow entry={entry} />
                             </div>
                           </div>
                         ))}
                       </div>
-                      <div className="fitness-pagination"><button className="ghost-button" disabled={backtestPage===1} onClick={()=>setBacktestPage(p=>p-1)}>上一页</button><span>{backtestPage} / {Math.max(1,Math.ceil(historyBacktestEntries.length/5))}</span><button className="ghost-button" disabled={backtestPage>=Math.ceil(historyBacktestEntries.length/5)} onClick={()=>setBacktestPage(p=>p+1)}>下一页</button><button className="ghost-button" onClick={collapseBacktestHistory}>收起</button></div>
+                      <div className="fitness-pagination"><button type="button" className="ghost-button" disabled={safeBacktestPage===1} onClick={()=>setBacktestPage(Math.max(1,safeBacktestPage-1))}>上一页</button><span>{safeBacktestPage} / {totalBacktestPages}</span><button type="button" className="ghost-button" disabled={safeBacktestPage>=totalBacktestPages} onClick={()=>setBacktestPage(Math.min(totalBacktestPages,safeBacktestPage+1))}>下一页</button><button type="button" className="ghost-button" onClick={collapseBacktestHistory}>收起</button></div>
                     </>
                   ) : null}
                 </div>
@@ -3045,7 +3063,14 @@ function RunnerProfileMenu({
   }, [profile]);
 
   useEffect(() => {
-    if (open && profileDialog.current && !profileDialog.current.open) profileDialog.current.showModal();
+    if (!open) return;
+    const dialog = profileDialog.current;
+    if (dialog && !dialog.open) dialog.showModal();
+    const prevOverflow = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = "hidden";
+    return () => {
+      document.documentElement.style.overflow = prevOverflow;
+    };
   }, [open]);
 
   function setField<K extends keyof RunnerProfileDraft>(key: K, value: RunnerProfileDraft[K]) {
@@ -3137,7 +3162,9 @@ function RunnerProfileMenu({
         <span className="profile-menu-caret" aria-hidden="true" />
       </button>
       {open ? (
-        <dialog ref={profileDialog} className="profile-popover" id="runner-profile-popover" aria-label="个人资料" onCancel={e=>{e.preventDefault();closeProfile();}}>
+        <dialog ref={profileDialog} className="profile-popover" id="runner-profile-popover" aria-label="个人资料"
+          onCancel={e=>{e.preventDefault();closeProfile();}}
+          onClick={e=>{if(e.target!==e.currentTarget)return;const r=e.currentTarget.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeProfile();}}>
           <div className="fitness-modal-bar"><h2>个人资料与设置</h2><button type="button" className="ghost-button" onClick={closeProfile} disabled={busy||keyBusy||promptSaving}>关闭</button></div>
           <div className="profile-popover-heading">
             <p className="eyebrow">Runner Profile</p>
@@ -3575,7 +3602,12 @@ function RunForm({
     setImportConflicts(prev => prev.filter(item => !item.path.startsWith(`${index + 1}:`)).map(item => {
       const match = /^(\d+):(.*)$/.exec(item.path);
       if (!match || Number(match[1]) <= index + 1) return item;
-      return {...item, path: `${Number(match[1]) - 1}:${match[2]}`};
+      const nextIndex = Number(match[1]) - 1;
+      return {
+        ...item,
+        path: `${nextIndex}:${match[2]}`,
+        label: item.label.replace(/^第 \d+ 段/, `第 ${nextIndex} 段`)
+      };
     }));
     setDraft((current) => ({
       ...current,
@@ -3592,13 +3624,48 @@ function RunForm({
     try {
       const durationSec = parseDuration(draft.duration);
       const distanceKm = parseNumber(draft.distanceKm);
-      if (!Number.isFinite(distanceKm) || distanceKm <= 0 || !Number.isFinite(durationSec) || durationSec <= 0) {
+      if (!Number.isFinite(distanceKm) || distanceKm < 0.01 || !Number.isFinite(durationSec) || durationSec <= 0) {
         throw new Error("请填写大于 0 的距离和总用时。");
       }
       if (!Number.isFinite(Number(draft.avgHeartRateBpm)) || Number(draft.avgHeartRateBpm) < 1 ||
           !Number.isFinite(Number(draft.avgCadenceSpm)) || Number(draft.avgCadenceSpm) < 1) {
         setMobileSections((current) => ({ ...current, performance: true }));
         throw new Error("请在跑步表现中填写平均心率和平均步频（均需大于 0）。");
+      }
+      if (draft.effortScore.trim()) {
+        const score = Number(draft.effortScore);
+        if (!Number.isInteger(score) || score < 1 || score > 10) {
+          setMobileSections((current) => ({ ...current, performance: true }));
+          throw new Error("耗能评分需为 1–10 的整数，或留空。");
+        }
+      }
+      if (draft.elevationGainM.trim()) {
+        const elevation = Number(draft.elevationGainM);
+        if (!Number.isFinite(elevation) || elevation < 0) {
+          setMobileSections((current) => ({ ...current, performance: true }));
+          throw new Error("累计爬升需为大于或等于 0 的数字，或留空。");
+        }
+      }
+      if (draft.temperatureC.trim()) {
+        const temp = Number(draft.temperatureC);
+        if (!Number.isFinite(temp) || temp < -80 || temp > 65) {
+          setMobileSections((current) => ({ ...current, environment: true }));
+          throw new Error("气温需在 -80℃ 至 65℃ 之间，或留空。");
+        }
+      }
+      if (draft.humidityPct.trim()) {
+        const humidity = Number(draft.humidityPct);
+        if (!Number.isFinite(humidity) || humidity < 0 || humidity > 100) {
+          setMobileSections((current) => ({ ...current, environment: true }));
+          throw new Error("湿度需在 0% 至 100% 之间，或留空。");
+        }
+      }
+      if (draft.aqi.trim()) {
+        const aqi = Number(draft.aqi);
+        if (!Number.isFinite(aqi) || aqi < 0 || aqi > 1000) {
+          setMobileSections((current) => ({ ...current, environment: true }));
+          throw new Error("AQI 需在 0 至 1000 之间，或留空。");
+        }
       }
       // Check before uploading: cancelling a suspected duplicate must not leave orphan images.
       const { dateTime, localDate } = resolveRunTime(draft.dateTime, editingRun);
@@ -3610,9 +3677,27 @@ function RunForm({
         return;
       }
       for (const [index, split] of draft.splits.entries()) {
-        if (split.kind === "tail" ? !(parseDuration(split.duration ?? "") > 0) :
-          (!split.pace || !(parsePace(split.pace) > 0) || !split.heartRateBpm || !split.cadenceSpm)) {
-          throw new Error(`请补齐第 ${index + 1} 段的必填数据，或移除不需要的分段，再保存。`);
+        if (split.kind === "tail") {
+          if (!(parseDuration(split.duration ?? "") > 0)) {
+            throw new Error(`请补齐第 ${index + 1} 段尾段的有效时间，或删除后再保存。`);
+          }
+          continue;
+        }
+        const splitDist = parseNumber(split.distanceKm, Number.NaN);
+        const splitHr = parseNumber(split.heartRateBpm, Number.NaN);
+        const splitCadence = parseNumber(split.cadenceSpm, Number.NaN);
+        const splitPower = split.powerW.trim() ? parseNumber(split.powerW, Number.NaN) : 0;
+        if (!Number.isFinite(splitDist) || splitDist < 0.01) {
+          throw new Error(`请填写第 ${index + 1} 段的有效距离（≥ 0.01 km）。`);
+        }
+        if (!split.pace || !(parsePace(split.pace) > 0)) {
+          throw new Error(`请补齐第 ${index + 1} 段的有效配速。`);
+        }
+        if (!Number.isFinite(splitHr) || splitHr < 1 || !Number.isFinite(splitCadence) || splitCadence < 1) {
+          throw new Error(`请补齐第 ${index + 1} 段的心率和步频（均需大于 0）。`);
+        }
+        if (!Number.isFinite(splitPower) || splitPower < 0) {
+          throw new Error(`第 ${index + 1} 段的功率需为大于或等于 0 的数字，或留空。`);
         }
       }
       const uploaded = files.length > 0 && attachImages && !attachmentLimit ? await api.uploadScreenshots(draft.id, files) : { keys: [] };
@@ -3710,16 +3795,21 @@ function RunForm({
         result.notes.push("距离或开始时间与表单不同，暂不合并分段。请核对记录后按“重新核对”再合并。");
       } else if (result.splits.length) {
         result.splits.forEach((split, i) => {
-          const prior=out.splits[i];
-          if (!prior) {out.splits[i]={...split};return;}
-          if (prior.kind!==split.kind) {
+          const prior = out.splits[i];
+          if (!prior) {
+            const tailIdx = out.splits.findIndex((item) => item.kind === "tail");
+            if (split.kind !== "tail" && tailIdx >= 0) out.splits.splice(tailIdx, 0, { ...split });
+            else out.splits.push({ ...split });
+            return;
+          }
+          if (prior.kind !== split.kind) {
             result.notes.push(`第 ${i+1} 段和已有分段类型不同，已保留表单原值，请手动核对。`); return;
           }
-          const merged={...prior};
+          const merged = { ...prior };
           for (const k of ["duration","distanceKm","pace","heartRateBpm","powerW","cadenceSpm"] as const) {
-            if (split[k]) merged[k]=assign(`${i+1}:${k}`,prior[k]??"",split[k]!);
+            if (split[k]) merged[k] = assign(`${i+1}:${k}`, prior[k] ?? "", split[k]!);
           }
-          out.splits[i]=merged;
+          out.splits[i] = merged;
         });
       }
       setDraft(out);
@@ -3738,7 +3828,7 @@ function RunForm({
     if (!selected.length) {setImportBusy(false);return;}
     setImportBusy(true);
     try {
-      const pages=await readWorkoutImages(selected, i=>{if(isCurrent())setProgress(`正在识别第 ${i+1} / ${selected.length} 张`)}, ()=>isCurrent());
+      const pages=await readWorkoutImages(selected, status=>{if(isCurrent())setProgress(status)}, ()=>isCurrent());
       if (!isCurrent()) return;
       setImportPages(pages);
       setRecognizedText(pages.map(p=>`${p.name}\n${p.text||p.error||"未识别到文字"}`).join("\n\n"));
@@ -3930,7 +4020,7 @@ function RunForm({
           <div className="weather-grid">
             <label>
               气温 ℃
-              <input value={draft.temperatureC} onChange={(event) => setField("temperatureC", event.target.value)} inputMode="decimal" />
+              <input type="text" value={draft.temperatureC} onChange={(event) => setField("temperatureC", event.target.value)} placeholder="例如 -7 或 18" />
             </label>
             <label>
               湿度 %
@@ -4224,22 +4314,24 @@ function ShoeLibrary({
           return (
             <article className="shoe-card" key={shoe.id}>
               <button className="c1-shoe-detail-button" type="button" aria-expanded={expandedShoe===shoe.id} onClick={()=>setExpandedShoe(prev=>prev===shoe.id?null:shoe.id)}>
-              <div className="shoe-photo">
+              <span className="shoe-photo">
                 {imageSrc ? <ShoePhoto key={imageSrc+String(savedModes[shoe.id]??shoeUsesOriginal(shoe.id))} src={imageSrc} alt={shoe.name} original={savedModes[shoe.id]??shoeUsesOriginal(shoe.id)} cache={photoCache}/> : <span>{shoe.name.slice(0, 2).toUpperCase()}</span>}
-              </div>
-              <div className="shoe-card-body">
-                <div className="shoe-card-heading">
-                  <div>
-                    <p className="eyebrow">Running Shoe</p>
-                    <h3>{shoe.name}</h3>
-                  </div>
-                </div>
-                <div className="shoe-performance-strip">
-                  <div className="shoe-mileage">
+              </span>
+              <span className="shoe-card-body">
+                <span className="shoe-card-heading">
+                  <span className="shoe-card-heading-inner">
+                    <span className="eyebrow shoe-card-eyebrow">Running Shoe</span>
+                    <span className="shoe-card-title">{shoe.name}</span>
+                  </span>
+                </span>
+                <span className="shoe-performance-strip">
+                  <span className="shoe-mileage">
                     <span>累计跑量</span>
                     <strong>{formatKm(usedKm)} km</strong>
-                  </div>
-                </div></div><span className="fitness-chevron"><ChevronRight size={15}/></span></button>
+                  </span>
+                </span>
+              </span>
+              <span className="fitness-chevron" aria-hidden="true"><ChevronRight size={15}/></span></button>
                 <div className="c1-shoe-expanded" hidden={expandedShoe!==shoe.id}><p className="fitness-full-shoe-name">{shoe.name}</p><div className="shoe-performance-strip">
                   <div className="shoe-run-count">
                     <span>关联跑步</span>
@@ -4305,6 +4397,11 @@ function WeightForm({
       setMessage("该日期已有体重记录，请编辑该条记录，或选择其他日期。");
       return;
     }
+    const numericWeight = parseNumber(weightKg, Number.NaN);
+    if (!Number.isFinite(numericWeight) || numericWeight < 20 || numericWeight > 300) {
+      setMessage("请输入 20–300 kg 之间的有效体重。");
+      return;
+    }
     setBusy(true);
     setMessage("");
     onSaveError("");
@@ -4352,17 +4449,27 @@ function WeightForm({
   );
 }
 
-function WeeklyHistory({selectedRun,onSelectRun,runs,weights,onRun,onWeight,reveal}:{
+function WeeklyHistory({selectedRun,onSelectRun,runs,weights,onRun,onWeight,onDeleteRun,onDeleteWeight,deleting,reveal}:{
  selectedRun:string|null;onSelectRun:(id:string|null)=>void;
- runs:RunningRecord[]; weights:WeightRecord[]; onRun:(r:RunningRecord)=>void; onWeight:(w:WeightRecord)=>void; reveal:{id:string;nonce:number}|null
+ runs:RunningRecord[]; weights:WeightRecord[]; onRun:(r:RunningRecord)=>void; onWeight:(w:WeightRecord)=>void;
+ onDeleteRun:(r:RunningRecord)=>void; onDeleteWeight:(w:WeightRecord)=>void; deleting:boolean;
+ reveal:{id:string;nonce:number}|null
 }) {
  const [offset,setOffset]=useState(0);
  const [filter,setFilter]=useState<"all"|"run"|"weight">("all");
  const [day,setDay]=useState<string|null>(null);
  const [selectedWeight,setSelectedWeight]=useState<string|null>(null);
- const today=calendarDateFromDateTime(new Date().toISOString());
+ const [today,setToday]=useState(()=>calendarDateFromDateTime(new Date().toISOString()));
+ useEffect(()=>{
+   const sync=()=>setToday(calendarDateFromDateTime(new Date().toISOString()));
+   document.addEventListener("visibilitychange",sync);
+   const timer=setInterval(sync,60000);
+   return ()=>{clearInterval(timer);document.removeEventListener("visibilitychange",sync);};
+ },[]);
  const week=buildWeekSummary([],shiftDate(today,offset*7));
  const start=week.days[0].date,end=week.days[6].date;
+ const runDateSet=useMemo(()=>new Set(runs.map(runLocalDate)),[runs]);
+ const weightDateSet=useMemo(()=>new Set(weights.map(w=>w.date)),[weights]);
  useEffect(()=>{
    if(!reveal)return; const run=runs.find(r=>r.id===reveal.id);if(!run)return;
    const d=runLocalDate(run), monday=(date:string)=>buildWeekSummary([],date).days[0].date;
@@ -4376,8 +4483,8 @@ function WeeklyHistory({selectedRun,onSelectRun,runs,weights,onRun,onWeight,reve
  return <section className="c1-history">
  <nav className="c1-segments" aria-label="记录类型">{([["all","全部"],["run","跑步"],["weight","体重"]] as const).map(([k,label])=><button type="button" key={k} aria-pressed={filter===k} onClick={()=>setFilter(k)}>{label}</button>)}</nav>
  <div className="c1-period c1-record-period"><button type="button" aria-label="上一周" onClick={()=>move(-1)}><ChevronLeft/></button><button type="button" className="c1-date" onClick={()=>setDay(null)} aria-label="查看整周">{short(start)} – {short(end)}</button><button type="button" aria-label="下一周" onClick={()=>move(1)} disabled={!offset}><ChevronRight/></button></div>
- <div className="c1-weekstrip" aria-label="筛选日期">{week.days.map((d,i)=><button type="button" key={d.date} className={d.date===today?"today":""} aria-pressed={d.date===day} onClick={()=>setDay(prev=>prev===d.date?null:d.date)}><span>周{"一二三四五六日"[i]}</span><b>{Number(d.date.slice(-2))}</b></button>)}</div>
- <div className="c1-week-records">{dates.map(d=>{const rr=filter==="weight"?[]:runs.filter(r=>runLocalDate(r)===d);const ww=filter==="run"?[]:weights.filter(w=>w.date===d);return rr.length+ww.length===0?null:<section key={d}><h3>{short(d)} <small>周{"一二三四五六日"[week.days.findIndex(x=>x.date===d)]}</small></h3>{rr.map(r=><Fragment key={r.id}><button type="button" className="c1-record-row run" id={"record-row-"+r.id} key={r.id} onClick={()=>onSelectRun(selectedRun===r.id?null:r.id)} aria-expanded={selectedRun===r.id}><Activity size={29}/><span><b>跑步</b><small>{r.distanceKm.toFixed(1)} km · {formatDuration(r.durationSec)} · {formatPace(r.avgPaceSecPerKm)}/km</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedRun===r.id && <div className="fitness-record-detail"><span>平均心率 <b>{r.avgHeartRateBpm} bpm</b></span><span>平均步频 <b>{r.avgCadenceSpm} spm</b></span><span>平均功率 <b>{r.avgPowerW} W</b></span><span>气温 <b>{r.weather?.temperatureC??"—"} °C</b></span><button className="ghost-button" type="button" onClick={()=>onRun(r)}>编辑记录</button></div>}</Fragment>)}{ww.map(w=><Fragment key={w.date}><button type="button" className="c1-record-row weight" key={w.date} onClick={()=>setSelectedWeight(selectedWeight===w.date?null:w.date)} aria-expanded={selectedWeight===w.date}><Scale size={28}/><span><b>体重</b><small>{w.weightKg.toFixed(1)} kg</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedWeight===w.date&&<div className="fitness-record-detail"><button type="button" className="ghost-button" onClick={()=>onWeight(w)}>编辑体重</button></div>}</Fragment>)}</section>})}{!count&&<p className="c1-empty">所选日期没有记录</p>}</div>
+ <div className="c1-weekstrip" aria-label="筛选日期">{week.days.map((d,i)=><button type="button" key={d.date} className={d.date===today?"today":""} aria-pressed={d.date===day} onClick={()=>setDay(prev=>prev===d.date?null:d.date)}><span>周{"一二三四五六日"[i]}</span><b>{Number(d.date.slice(-2))}</b><span className="c1-day-dots" aria-hidden="true">{filter!=="weight"&&runDateSet.has(d.date)&&<i className="run-dot"/>}{filter!=="run"&&weightDateSet.has(d.date)&&<i className="weight-dot"/>}</span></button>)}</div>
+ <div className="c1-week-records">{dates.map(d=>{const rr=filter==="weight"?[]:runs.filter(r=>runLocalDate(r)===d);const ww=filter==="run"?[]:weights.filter(w=>w.date===d);return rr.length+ww.length===0?null:<section key={d}><h3>{short(d)} <small>周{"一二三四五六日"[week.days.findIndex(x=>x.date===d)]}</small></h3>{rr.map(r=><Fragment key={r.id}><button type="button" className="c1-record-row run" id={"record-row-"+r.id} key={r.id} onClick={()=>onSelectRun(selectedRun===r.id?null:r.id)} aria-expanded={selectedRun===r.id}><Activity size={29}/><span><b>跑步</b><small>{r.distanceKm.toFixed(1)} km · {formatDuration(r.durationSec)} · {formatPace(r.avgPaceSecPerKm)}/km</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedRun===r.id && <div className="fitness-record-detail"><span>平均心率 <b>{r.avgHeartRateBpm} bpm</b></span><span>平均步频 <b>{r.avgCadenceSpm} spm</b></span><span>平均功率 <b>{r.avgPowerW} W</b></span><span>气温 <b>{r.weather?.temperatureC??"—"} °C</b></span><div className="fitness-record-detail-actions"><button className="ghost-button" type="button" onClick={()=>onRun(r)}>编辑记录</button><button className="ghost-button danger-button" type="button" disabled={deleting} onClick={()=>onDeleteRun(r)}>删除记录</button></div></div>}</Fragment>)}{ww.map(w=><Fragment key={w.date}><button type="button" className="c1-record-row weight" key={w.date} onClick={()=>setSelectedWeight(selectedWeight===w.date?null:w.date)} aria-expanded={selectedWeight===w.date}><Scale size={28}/><span><b>体重</b><small>{w.weightKg.toFixed(1)} kg</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedWeight===w.date&&<div className="fitness-record-detail"><div className="fitness-record-detail-actions"><button type="button" className="ghost-button" onClick={()=>onWeight(w)}>编辑体重</button><button type="button" className="ghost-button danger-button" disabled={deleting} onClick={()=>onDeleteWeight(w)}>删除体重</button></div></div>}</Fragment>)}</section>})}{!count&&<p className="c1-empty">所选日期没有记录</p>}</div>
  </section>
 }
 
@@ -4659,7 +4766,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
       setEditingRun(null);setEditingWeight(null);
     }
     setRecordFocus(null);
-    setActiveView(view);
+    startTransition(() => setActiveView(view));
     requestAnimationFrame(() => window.scrollTo({ top: 0 }));
     });
   }
@@ -5017,9 +5124,10 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
   }, [runs, weights]);
 
   const heartRateBaseline = useMemo(() => buildHeartRateBaseline(runnerProfile, runs), [runnerProfile, runs]);
+  const deferredView = useDeferredValue(activeView);
   const predictionBacktest = useMemo(
-    () => activeView === "prediction" ? buildPredictionBacktest(runs, weights, { runnerProfile }) : null,
-    [activeView, runs, weights, runnerProfile]
+    () => deferredView === "prediction" ? buildPredictionBacktest(runs, weights, { runnerProfile }) : null,
+    [deferredView, runs, weights, runnerProfile]
   );
 
   const targetIsDirty =
@@ -5307,7 +5415,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
               {predictionMode === "finish-date" && (
                 <label className="target-input">
                   目标完赛
-                  <input value={targetFinishInput} disabled={targetSaving} onChange={(event) => setTargetFinishInput(event.target.value)} placeholder="2:00:00" />
+                  <input value={targetFinishInput} disabled={targetSaving} onChange={(event) => setTargetFinishInput(event.target.value)} onBlur={(event) => setTargetFinishInput(normalizeClockInput(event.target.value))} placeholder="2:00:00" />
                 </label>
               )}
               {predictionMode === "date-finish" && (
@@ -5382,7 +5490,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
           </div>
           <div className="c1-record-pane" hidden={recordPane !== "record-history"}>
           <RecordSummary runs={runs} weights={weights} shoes={shoes} loaded={loadedResources} onLatest={id=>setReveal({id,nonce:++nonce.current})}/>
-          <WeeklyHistory selectedRun={historySelected} onSelectRun={setHistorySelected} runs={runs} weights={weights} onRun={run => {setSavedRun(null);setEditingRun(run);goToRecord("record-run");}} onWeight={weight=>{setWeightSaveError("");setEditingWeight(weight);goToRecord("record-weight");}} reveal={reveal} />
+          <WeeklyHistory selectedRun={historySelected} onSelectRun={setHistorySelected} runs={runs} weights={weights} onRun={run => {setSavedRun(null);setEditingRun(run);goToRecord("record-run");}} onWeight={weight=>{setWeightSaveError("");setEditingWeight(weight);goToRecord("record-weight");}} onDeleteRun={deleteRunRecord} onDeleteWeight={deleteWeightRecord} deleting={deleting} reveal={reveal} />
           <details className="c1-disclosure c1-history-manager"><summary>按月管理记录</summary>
           <HistoryManager
             runs={runs}

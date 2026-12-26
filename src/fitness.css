@@ -454,3 +454,198 @@ main.c1-view-records{--c1-accent:var(--fit-lime)}
 .c1-home-shell .chart-selection-item b {
   color: #f5f5f7;
 }
+
+/* === Round 1 Audit P1-3, P1-4, P1-6, P1-8: History UX, avatar alignment, warnings & a11y === */
+.c1-home-shell .c1-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.c1-home-shell .c1-date .c1-date-chevron {
+  width: 14px;
+  height: 14px;
+  opacity: 0.72;
+  transition: transform 160ms ease;
+}
+.c1-home-shell .c1-date[aria-expanded="true"] .c1-date-chevron {
+  transform: rotate(180deg);
+}
+.c1-home-shell .c1-day-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 5px;
+}
+.c1-home-shell .c1-day-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  display: block;
+}
+.c1-home-shell .c1-day-dots i.run-dot {
+  background: var(--fit-lime);
+}
+.c1-home-shell .c1-day-dots i.weight-dot {
+  background: var(--fit-cyan);
+}
+.c1-home-shell .c1-weekstrip button[aria-pressed="true"] .c1-day-dots i {
+  background: #09090a;
+}
+.c1-home-shell .fitness-record-detail-actions {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+@media (max-width: 760px) {
+  .c1-home-shell .history-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    overflow-x: visible;
+    gap: 14px;
+  }
+  .c1-home-shell .history-columns > div,
+  .c1-home-shell .history-columns > div:first-child,
+  .c1-home-shell .history-columns > div:last-child,
+  .c1-home-shell .history-columns .history-items {
+    flex: none;
+    width: 100%;
+    max-width: none;
+  }
+  .c1-home-shell .history-item {
+    max-width: none;
+    width: 100%;
+  }
+  .c1-home-shell .history-stat-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-height: 720px) and (max-width: 739px) {
+  .c1-home-shell.c1-view-home .c1-header {
+    padding-top: 16px;
+  }
+  .c1-home-shell.c1-view-home .user-actions {
+    top: 66px;
+  }
+}
+@media (min-width: 740px) {
+  .c1-home-shell.c1-view-home .user-actions {
+    top: 98px;
+    right: 42px;
+  }
+  .c1-home-shell:not(.c1-view-home) .user-actions {
+    top: 28px;
+    right: max(42px, calc(50% - 390px));
+  }
+}
+.c1-home-shell .prediction-warnings {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #332718;
+  border-left: 3px solid #e6a23c;
+  color: #f6d59c;
+  font-size: 12px;
+  line-height: 1.5;
+  display: grid;
+  gap: 4px;
+}
+.c1-home-shell .prediction-warnings p {
+  margin: 0;
+  color: #f6d59c;
+}
+.c1-home-shell .shoe-card-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+  color: #f5f5f7;
+  font-size: 16px;
+  font-weight: 700;
+}
+.c1-home-shell .shoe-card-eyebrow {
+  display: none;
+}
+.c1-home-shell .c1-shoe-detail-button .shoe-card-body,
+.c1-home-shell .c1-shoe-detail-button .shoe-card-heading,
+.c1-home-shell .c1-shoe-detail-button .shoe-card-heading-inner,
+.c1-home-shell .c1-shoe-detail-button .shoe-performance-strip,
+.c1-home-shell .c1-shoe-detail-button .shoe-mileage,
+.c1-home-shell .c1-shoe-detail-button .shoe-photo {
+  min-width: 0;
+}
+.c1-home-shell .c1-shoe-detail-button .shoe-photo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.c1-home-shell .c1-shoe-detail-button .shoe-card-body {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding: 0;
+}
+.c1-home-shell .c1-shoe-detail-button .shoe-mileage {
+  display: grid;
+  gap: 3px;
+}
+.c1-home-shell .c1-shoe-detail-button .shoe-mileage > span {
+  font-size: 11px;
+  font-weight: 800;
+  color: #a9a9ac;
+}
+.c1-home-shell .c1-shoe-detail-button .shoe-mileage > strong {
+  color: var(--fit-lime);
+  font-size: 27px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+.c1-home-shell .auth-field-hint {
+  font-size: 12px;
+  color: #a5a5ad;
+  margin: -14px 4px -10px;
+}
+.c1-home-shell #runner-profile-popover .profile-message.is-error,
+.c1-home-shell .form-message.is-error {
+  background: #3d2429;
+  border-color: #803e4e;
+  color: #ffd4dc;
+}
+.auth-shell .error-panel-dark {
+  background: #1c1c1f;
+  border: 1px solid #3c3c40;
+  border-radius: 24px;
+  color: #f5f5f7;
+  padding: 28px 24px;
+  max-width: 420px;
+  width: 100%;
+  display: grid;
+  gap: 14px;
+  text-align: center;
+}
+.auth-shell .error-panel-dark h1 {
+  font-size: 22px;
+  margin: 0;
+  color: #f5f5f7;
+}
+.auth-shell .error-panel-dark p {
+  margin: 0;
+  color: #b8b8c2;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.auth-shell .error-panel-dark .auth-submit {
+  background: #b5f32d;
+  color: #121607;
+  border: 0;
+  border-radius: 999px;
+  min-height: 48px;
+  font-size: 16px;
+  font-weight: 700;
+  padding: 0 20px;
+}

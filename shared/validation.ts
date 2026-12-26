@@ -102,9 +102,9 @@ function runnerSex(value: unknown): RunnerSex | null {
 function validateWeather(input: unknown): Weather {
   const weather = (input ?? {}) as Partial<Weather>;
   return {
-    temperatureC: nullableNumber(weather.temperatureC, "temperatureC", -80),
-    humidityPct: nullableNumber(weather.humidityPct, "humidityPct", 0),
-    aqi: nullableNumber(weather.aqi, "aqi", 0)
+    temperatureC: boundedNullableNumber(weather.temperatureC, "temperatureC", -80, 65),
+    humidityPct: boundedNullableNumber(weather.humidityPct, "humidityPct", 0, 100),
+    aqi: boundedNullableNumber(weather.aqi, "aqi", 0, 1000)
   };
 }
 
