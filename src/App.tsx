@@ -2768,7 +2768,7 @@ function PredictionPanel({
       </div>
 
       <details className="c1-disclosure c1-prediction-detail">
-        <summary><span>智能训练建议</span><span className="c1-detail-hint">{deepLoading || aiLoading ? "分析中" : "查看"}</span></summary>
+        <summary><span>智能训练建议</span>{(deepLoading || aiLoading) && <span className="c1-detail-hint">分析中</span>}</summary>
         <section className="ai-analysis-sheet" aria-live="polite">
         <div className="prediction-section-heading compact-heading">
           <div>
@@ -2854,7 +2854,7 @@ function PredictionPanel({
         </div>
         <div className="roadmap-line" aria-label={`当前最长 ${prediction.longestDistanceKm.toFixed(1)} km，目标 ${prediction.targetDistanceKm.toFixed(1)} km，覆盖 ${coveragePercent}%`}>
           <i className="roadmap-progress" style={{ width: `${coveragePercent}%` }} />
-          <span className="roadmap-marker roadmap-start"><i /><b>训练起点</b><small>持续记录</small></span>
+          <span className="roadmap-marker roadmap-start"><i /><b>训练起点</b></span>
           <span className="roadmap-marker roadmap-current" style={{ left: `${currentMarkerPosition}%` }}><i /><b>当前 {prediction.longestDistanceKm.toFixed(1)} km</b><small>覆盖 {coveragePercent}%</small></span>
           <span className="roadmap-marker roadmap-goal"><i /><b>目标 {prediction.targetDistanceKm.toFixed(1)} km</b><small>{primaryValue}</small></span>
         </div>
@@ -2932,7 +2932,7 @@ function PredictionPanel({
                   </div>
                   {showHistoryBacktestEntries ? (
                     <>
-                      <p className="backtest-history-intro">按日期倒序展示；每次预测只使用该日期之前的跑步和回测样本。</p>
+                      <p className="backtest-history-intro">每次预测只使用该日期之前的跑步和回测样本。</p>
                       <div id="prediction-backtest-history-list" className="backtest-history-list" aria-label="其余参与回测的数据">
                         {historyBacktestEntries.slice((backtestPage-1)*5,backtestPage*5).map((entry, index) => (
                           <div
@@ -3924,7 +3924,7 @@ function RunForm({
           aria-expanded={!isNarrow || mobileSections.notes}
           onClick={() => toggleMobileSection("notes")}
         >
-          <span><strong>主观感受</strong><small>备注本次训练状态</small></span>
+          <span><strong>主观感受</strong></span>
           <i aria-hidden="true" />
         </button>
         {(!isNarrow || mobileSections.notes) && <div className="form-section notes-section wide">
@@ -4186,7 +4186,7 @@ function ShoeLibrary({
           {shoes.some((shoe) => shoe.id === deleteFailure.shoe.id) && <button type="button" className="ghost-button" disabled={Boolean(deletingShoeId)} onClick={() => void removeShoe(deleteFailure.shoe)}>重试删除</button>}
         </section>
       )}
-      <h3 className="c1-list-title">跑鞋里程 <small>点选跑鞋查看详情</small></h3>
+      <h3 className="c1-list-title">跑鞋里程</h3>
       <section className="shoe-grid">
         {shoes.map((shoe) => {
           const usedKm = mileageByShoe.get(shoe.id) ?? 0;
@@ -4235,7 +4235,7 @@ function ShoeLibrary({
         })}
         {shoes.length === 0 && <div className="empty-shoes">添加第一双跑鞋后，这里会显示它的照片、名称和累计里程。</div>}
       </section>
-      <p className="c1-footnote">里程随关联的跑步记录更新</p>
+      
       <details className="c1-disclosure fitness-shoe-help" onToggle={e=>{if(e.currentTarget.open){const el=e.currentTarget;requestAnimationFrame(()=>el.scrollIntoView({block:"nearest",behavior:"auto"}));}}}><summary>如何关联跑鞋</summary><p>在记跑步或编辑跑步记录时选择跑鞋，保存后该次距离自动计入鞋库。</p></details>
     </section>
   );
@@ -5229,7 +5229,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
           <section className="panel training-trends-panel">
             <div className="training-recent-header">
               <div>
-                <p className="training-tag">深入分析</p>
+                
                 <h2>跑步表现与训练负荷</h2>
                 <p className="training-date">配速、心率、跑量及体重趋势</p>
               </div>
