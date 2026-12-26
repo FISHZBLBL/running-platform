@@ -1,0 +1,8 @@
+.c1-home-shell .shoe-photo img.shoe-product-image,
+.c1-home-shell .shoe-form img.shoe-product-image {
+  object-fit:contain; mix-blend-mode:normal; background:transparent;
+}
+.c1-home-shell .shoe-form img.shoe-product-image {height:120px;max-width:100%;border-radius:8px;}
+.c1-home-shell .shoe-form label.shoe-display-choice {display:flex;flex-direction:row;gap:8px;align-items:center;cursor:pointer;}
+.c1-home-shell .shoe-form .shoe-display-choice input {width:18px;height:18px;min-height:0;margin:0;accent-color:#a6ee30;}
+.c1-home-shell .shoe-image-missing {font-size:12px;color:#aaa;}

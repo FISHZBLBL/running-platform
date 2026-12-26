@@ -356,6 +356,8 @@ async function fileToCompressedDataUrl(file: File): Promise<string> {
   }
   context.drawImage(image, 0, 0, width, height);
   if ("close" in image) image.close();
+  const pixels=context.getImageData(0,0,width,height).data;
+  for(let i=3;i<pixels.length;i+=4) if(pixels[i]<255)return canvas.toDataURL("image/png");
   return canvas.toDataURL("image/jpeg", 0.72);
 }
 

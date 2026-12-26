@@ -1,4 +1,6 @@
 import {RecordPicker, RecordSummary} from "./RecordNavigation";
+import { ShoePhoto, createShoePhotoCache, shoeUsesOriginal, saveShoePhotoMode } from "./ShoePhoto";
+import "./shoe-product.css";
 import {createRecognitionSession} from "./ocrSession";
 import {shiftDate} from "./trackMath";
 import {TrackHome} from "./TrackHome";
@@ -4002,6 +4004,9 @@ function ShoeLibrary({
   const [name, setName] = useState("");
   const [photo, setPhoto] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState("");
+  const [photoCache]=useState(createShoePhotoCache);
+  const [showOriginal,setShowOriginal]=useState(false);
+  const [savedModes,setSavedModes]=useState<Record<string,boolean>>({});
   const [editingShoe, setEditingShoe] = useState<RunningShoe | null>(null);
   const [shoeEditorOpen, setShoeEditorOpen] = useState(false);
   const [expandedShoe,setExpandedShoe]=useState<string|null>(null);
@@ -4035,7 +4040,7 @@ function ShoeLibrary({
 
   useEffect(() => {
     if (!editingShoe) return;
-    setName(editingShoe.name);
+    setName(editingShoe.name);setShowOriginal(shoeUsesOriginal(editingShoe.id));
     setPhoto(null);if(shoeFileInput.current)shoeFileInput.current.value="";
     setMessage("");
   }, [editingShoe]);
@@ -4101,7 +4106,7 @@ function ShoeLibrary({
       setPhoto(null);
       setEditingShoe(null);
       setMessage(editingShoe ? "跑鞋已更新。" : "跑鞋已添加。");
-      onSaved(savedShoe);
+      saveShoePhotoMode(savedShoe.id,showOriginal);setSavedModes(m=>({...m,[savedShoe.id]:showOriginal}));onSaved(savedShoe);
       closeShoeEditor();
     } catch (error) {
       setMessage(error instanceof Error && /quota/i.test(error.message) ? "存储空间不足，跑鞋未保存。" : error instanceof Error ? error.message : "保存跑鞋失败。");
@@ -4149,7 +4154,7 @@ function ShoeLibrary({
             <span className="shoe-count">{shoes.length} 双跑鞋</span>
             <button ref={shoeToggle} type="button" className="ghost-button" aria-expanded={shoeEditorOpen} aria-controls="shoe-editor" disabled={busy} onClick={() => {
               if (shoeEditorOpen) { cancelEdit(); }
-              else {shoeReturnFocus.current=shoeToggle.current;shoeReturnScroll.current=window.scrollY;setName("");setPhoto(null); setEditingShoe(null); setMessage(""); setShoeEditorOpen(true); }
+              else {shoeReturnFocus.current=shoeToggle.current;shoeReturnScroll.current=window.scrollY;setName("");setPhoto(null);setShowOriginal(false); setEditingShoe(null); setMessage(""); setShoeEditorOpen(true); }
             }}>{shoeEditorOpen ? (editingShoe ? "取消编辑" : "收起") : "添加跑鞋"}</button>
           </div>
         </div>
@@ -4160,10 +4165,11 @@ function ShoeLibrary({
           </label>
           <label>
             跑鞋照片
-            <input ref={shoeFileInput} type="file" accept="image/*" onChange={(event) => setPhoto(event.target.files?.[0] ?? null)} />
+            <input ref={shoeFileInput} type="file" accept="image/*" onChange={(event) => {const next=event.target.files?.[0];if(next){setPhoto(next);setShowOriginal(false);}event.target.value="";}} />
           </label>
           {(photoPreview || (editingShoe && shoePhotoSrc(editingShoe))) && (
-            <img className="shoe-preview" src={photoPreview || shoePhotoSrc(editingShoe!)} alt="跑鞋照片预览" />
+            <><ShoePhoto key={(photoPreview||shoePhotoSrc(editingShoe!))+showOriginal} className="shoe-preview" src={photoPreview || shoePhotoSrc(editingShoe!)} alt="跑鞋照片预览" original={showOriginal} cache={photoCache}/>
+            <label className="shoe-display-choice"><input type="checkbox" checked={!showOriginal} onChange={e=>setShowOriginal(!e.target.checked)}/>自动去除浅色背景</label></>
           )}
           <button className="primary-button" disabled={busy}>
             {busy ? "保存中..." : editingShoe ? "保存修改" : "添加跑鞋"}
@@ -4189,7 +4195,7 @@ function ShoeLibrary({
             <article className="shoe-card" key={shoe.id}>
               <button className="c1-shoe-detail-button" type="button" aria-expanded={expandedShoe===shoe.id} onClick={()=>setExpandedShoe(prev=>prev===shoe.id?null:shoe.id)}>
               <div className="shoe-photo">
-                {imageSrc ? <img src={imageSrc} alt={shoe.name} /> : <span>{shoe.name.slice(0, 2).toUpperCase()}</span>}
+                {imageSrc ? <ShoePhoto key={imageSrc+String(savedModes[shoe.id]??shoeUsesOriginal(shoe.id))} src={imageSrc} alt={shoe.name} original={savedModes[shoe.id]??shoeUsesOriginal(shoe.id)} cache={photoCache}/> : <span>{shoe.name.slice(0, 2).toUpperCase()}</span>}
               </div>
               <div className="shoe-card-body">
                 <div className="shoe-card-heading">
