@@ -1,0 +1,24 @@
+.prediction-page .c1-race-tabs button { min-height: 44px; }
+.prediction-page .prediction-goal-toolbar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 4px 12px; margin-top: 8px;
+}
+.prediction-goal-toolbar button {
+  display: inline-flex; align-items: center; min-height: 44px;
+  padding: 4px 8px; border: 0; border-radius: 8px; background: transparent;
+  color: inherit; text-align: start; font: inherit; font-size: .875rem;
+}
+.prediction-goal-toolbar .prediction-edit-goal { color: #bef264; font-weight: 650; white-space: nowrap; }
+.prediction-goal-toolbar .prediction-saved-goal[aria-pressed="false"] { color: #bbc2c5; }
+.prediction-page .prediction-control-panel #c1-target-editor { margin-top: 8px; }
+.prediction-page #c1-target-editor .prediction-goal-actions {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: start; gap: 8px;
+}
+.prediction-page .prediction-goal-actions > span { flex-basis: 100%; }
+.prediction-page .prediction-goal-actions button {
+  min-height: 44px; min-width: max-content; flex: 0 0 auto; white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .prediction-page .prediction-control-panel #c1-target-editor { grid-template-columns: minmax(0, 1fr); }
+  .prediction-page #c1-target-editor :is(input, select) { font-size: 16px; min-width: 0; }
+}

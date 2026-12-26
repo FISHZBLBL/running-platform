@@ -2,6 +2,8 @@ import {RecordPicker, RecordSummary} from "./RecordNavigation";
 import { ShoePhoto, createShoePhotoCache, shoeUsesOriginal, saveShoePhotoMode } from "./ShoePhoto";
 import "./shoe-product.css";
 import {createRecognitionSession} from "./ocrSession";
+import {predictionPresets, displayedTarget} from "./predictionDistance";
+import "./prediction-distance.css";
 import {shiftDate} from "./trackMath";
 import {TrackHome} from "./TrackHome";
 import {House,NotebookText,ChartNoAxesColumnIncreasing,Lightbulb,Footprints,ChevronLeft,ChevronRight,Plus,Activity,Scale} from "lucide-react";
@@ -2817,7 +2819,7 @@ function PredictionPanel({
               </div>
             ) : null}
             {proCacheStatus === "outdated" ? <p className="ai-boundary-note">历史 Pro 缓存不包含新版逐周训练计划，已切换至 Flash；需要时可手动生成新版 Pro。</p> : null}
-            {proCacheStatus === "target-date-required" ? <p className="ai-boundary-note">请先在上方选择“目标距离 + 达成日期”并点击“更新预测”；Pro 才会生成按周训练计划。</p> : null}
+            {proCacheStatus === "target-date-required" ? <p className="ai-boundary-note">请先在上方选择“目标距离 + 达成日期”并点击“保存目标”；Pro 才会生成按周训练计划。</p> : null}
             {proCacheStatus === "target-date-passed" ? <p className="ai-boundary-note">目标比赛日期已过，请先修改为未来日期后再生成 Pro 训练计划。</p> : null}
             <FlashAnalysisContent analysis={aiAnalysis} />
             <FlashTrainingPlanContent recommendations={flashTrainingRecommendations} warnings={prediction.warnings} />
@@ -4548,6 +4550,8 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
   const [promptSaving, setPromptSaving] = useState(false);
   const [promptError, setPromptError] = useState("");
   const [targetDistance, setTargetDistance] = useState(21.0975);
+  const [previewDistance, setPreviewDistance] = useState<number | null>(null);
+  const [editingTarget, setEditingTarget] = useState(false);
   const [targetDistanceInput, setTargetDistanceInput] = useState("21.0975");
   const [predictionMode, setPredictionMode] = useState<PredictionMode>("distance-date");
   const [appliedPredictionMode, setAppliedPredictionMode] = useState<PredictionMode>("distance-date");
@@ -4725,27 +4729,29 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     };
   }, []);
 
+  const displayed = displayedTarget(previewDistance, targetDistance, appliedPredictionMode,
+    parseDuration(appliedTargetFinishInput), appliedTargetDateInput);
+  const savedDistanceLabel = predictionPresets.find(([distance]) => distance === targetDistance)?.[1] ?? `${targetDistance} km`;
+  const { distance: predictionDistance, mode: displayMode, finishSec: aiTargetFinishSec, date: aiTargetDate } = displayed;
   const prediction = useMemo(() => {
     if (activeView !== "prediction") return null;
     try {
-      return buildPrediction(runs, weights, targetDistance, {
-        targetFinishSec: appliedPredictionMode === "finish-date" ? parseDuration(appliedTargetFinishInput) : null,
-        targetDate: appliedPredictionMode === "date-finish" ? appliedTargetDateInput : null,
+      return buildPrediction(runs, weights, predictionDistance, {
+        targetFinishSec: aiTargetFinishSec,
+        targetDate: aiTargetDate,
         runnerProfile
       });
     } catch {
       return null;
     }
-  }, [activeView, runs, weights, runnerProfile, targetDistance, appliedPredictionMode, appliedTargetFinishInput, appliedTargetDateInput]);
+  }, [activeView, runs, weights, runnerProfile, predictionDistance, aiTargetFinishSec, aiTargetDate]);
 
-  const aiTargetFinishSec = appliedPredictionMode === "finish-date" ? parseDuration(appliedTargetFinishInput) : null;
-  const aiTargetDate = appliedPredictionMode === "date-finish" ? appliedTargetDateInput : null;
   const aiContext = useMemo(() => ({
     activeView,
     configured: deepseekStatus.configured,
     keyUpdatedAt: deepseekStatus.updatedAt,
     predictionStatus: prediction?.status,
-    targetDistance,
+    targetDistance: predictionDistance,
     targetFinishSec: aiTargetFinishSec,
     targetDate: aiTargetDate,
     runs,
@@ -4753,9 +4759,11 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     runnerProfile,
     username: user.username
   }), [activeView, deepseekStatus.configured, deepseekStatus.updatedAt, prediction?.status,
-    targetDistance, aiTargetFinishSec, aiTargetDate, runs, weights, runnerProfile, user.username]);
+    predictionDistance, aiTargetFinishSec, aiTargetDate, runs, weights, runnerProfile, user.username]);
   const currentAiContext = useRef(aiContext);
   currentAiContext.current = aiContext;
+  // Never paint an earlier distance's time under a newly selected distance, even for one frame.
+  const resultContext = useRef<typeof aiContext | null>(null);
   const [pendingDeepRequest, setPendingDeepRequest] = useState<{
     context: typeof aiContext;
     force: boolean;
@@ -4772,6 +4780,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
   useEffect(() => {
     const version = ++aiRequestVersion.current;
     const isCurrent = () => dashboardMounted.current && version === aiRequestVersion.current && currentAiContext.current === aiContext;
+    resultContext.current = aiContext;
     setAiAnalysis(null);
     setDeepAnalysis(null);
     setDeepError("");
@@ -4781,9 +4790,9 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     setAiError("");
     if (aiContext.activeView !== "prediction" || !aiContext.configured || aiContext.predictionStatus !== "ready") return;
     setAiLoading(true);
-    api.aiPrediction({
+    const timer = window.setTimeout(() => { void api.aiPrediction({
       kind: "current",
-      targetDistanceKm: targetDistance,
+      targetDistanceKm: predictionDistance,
       targetFinishSec: aiTargetFinishSec,
       targetDate: aiTargetDate
     }).then((result) => {
@@ -4801,8 +4810,9 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
       if (isCurrent()) setAiError(error instanceof Error ? error.message : "AI 分析生成失败。");
     }).finally(() => {
       if (isCurrent()) setAiLoading(false);
-    });
+    }); }, 200);
     return () => {
+      window.clearTimeout(timer);
       if (version === aiRequestVersion.current) aiRequestVersion.current += 1;
     };
   }, [aiContext,aiRetry]);
@@ -4950,6 +4960,20 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     targetFinishInput !== appliedTargetFinishInput ||
     targetDateInput !== appliedTargetDateInput;
 
+  function resetTargetDraft() {
+    setTargetDistanceInput(String(targetDistance));
+    setPredictionMode(appliedPredictionMode);
+    setTargetFinishInput(appliedTargetFinishInput);
+    setTargetDateInput(appliedTargetDateInput);
+    setTargetError("");
+  }
+
+  function browseDistance(distance: number | null) {
+    if (targetSavePending.current) return;
+    setEditingTarget(false);
+    setPreviewDistance(distance);
+  }
+
   async function applyPredictionTarget(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
     if (targetSavePending.current) return;
@@ -5004,7 +5028,8 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     setAppliedPredictionMode(predictionMode);
     setAppliedTargetFinishInput(targetFinishInput);
     setAppliedTargetDateInput(targetDateInput);
-    const panel=document.getElementById("c1-target-editor") as HTMLDetailsElement|null;if(panel)panel.open=false;
+    setPreviewDistance(null);
+    setEditingTarget(false);
   }
 
   async function deleteRunRecord(run: RunningRecord) {
@@ -5233,10 +5258,19 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
                 <h2>预测建议</h2>
               </div>
             </div>
-            <nav className="c1-segments c1-race-tabs" aria-label="选择预测距离">{([[5,"5 km"],[10,"10 km"],[21.0975,"半马"],[42.195,"全马"]] as const).map(([d,label])=><button key={d} type="button" aria-pressed={Math.abs(targetDistance-d)<.01} onClick={()=>{setTargetDistanceInput(String(d));const panel=document.getElementById("c1-target-editor") as HTMLDetailsElement|null;if(panel){panel.open=true;panel.querySelector("input")?.focus();}}}>{label}</button>)}</nav>
-            <details id="c1-target-editor" className="c1-disclosure" onToggle={e=>{if(!e.currentTarget.open&&!targetSaving){setTargetDistanceInput(String(targetDistance));setPredictionMode(appliedPredictionMode);setTargetFinishInput(appliedTargetFinishInput);setTargetDateInput(appliedTargetDateInput);setTargetError("");}}}>
-              <summary><span>预测目标 · {targetDistance} km</span><span className="c1-detail-hint">调整目标</span></summary>
-              <form className="target-controls" onSubmit={applyPredictionTarget}>
+            <nav className="c1-segments c1-race-tabs" aria-label="选择预测距离">
+              {predictionPresets.map(([distance, label]) => <button key={distance} type="button"
+                aria-pressed={predictionDistance === distance} disabled={targetSaving}
+                onClick={() => browseDistance(distance)}>{label}</button>)}
+            </nav>
+            <div className="prediction-goal-toolbar">
+              <button type="button" className="prediction-saved-goal" aria-pressed={previewDistance === null}
+                disabled={targetSaving} onClick={() => browseDistance(null)}>{previewDistance === null ? "我的目标" : "查看我的目标"} · {savedDistanceLabel}</button>
+              <button type="button" className="prediction-edit-goal" aria-expanded={editingTarget}
+                aria-controls="c1-target-editor" disabled={targetSaving}
+                onClick={() => { resetTargetDraft(); setEditingTarget(!editingTarget); }}>调整目标</button>
+            </div>
+            {editingTarget && <form id="c1-target-editor" className="target-controls" onSubmit={applyPredictionTarget}>
               <label className="target-input">
                 预测模式
                 <select value={predictionMode} disabled={targetSaving} onChange={(event) => setPredictionMode(event.target.value as PredictionMode)}>
@@ -5261,21 +5295,22 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
                   <input type="date" value={targetDateInput} disabled={targetSaving} onChange={(event) => setTargetDateInput(event.target.value)} />
                 </label>
               )}
-              <div className="target-apply">
-                <button type="submit" className="primary-button small-primary" disabled={targetSaving}>{targetSaving ? "保存中..." : "更新预测"}</button>
-                {targetIsDirty && <span>未应用 · 仍显示已保存目标</span>}<button className="ghost-button" type="button" disabled={targetSaving} onClick={()=>{setTargetDistanceInput(String(targetDistance));setPredictionMode(appliedPredictionMode);setTargetFinishInput(appliedTargetFinishInput);setTargetDateInput(appliedTargetDateInput);setTargetError("");const panel=document.getElementById("c1-target-editor") as HTMLDetailsElement|null;if(panel)panel.open=false;}}>取消调整</button>
+              <div className="target-apply prediction-goal-actions">
+                {targetIsDirty && <span role="status">修改尚未保存</span>}
+                <button type="submit" className="primary-button small-primary" disabled={targetSaving}>{targetSaving ? "保存中…" : "保存目标"}</button>
+                <button className="ghost-button" type="button" disabled={targetSaving}
+                  onClick={() => { resetTargetDraft(); setEditingTarget(false); }}>取消调整</button>
               </div>
-              {targetError && <p className="target-error">{targetError}</p>}
-              </form>
-            </details>
+              {targetError && <p role="alert" className="target-error">{targetError}</p>}
+            </form>}
           </section>
           {predictionBacktest && <PredictionPanel
             prediction={prediction}
-            mode={appliedPredictionMode}
+            mode={displayMode}
             backtest={predictionBacktest}
             deepseekConfigured={deepseekStatus.configured}
-            aiAnalysis={aiAnalysis}
-            deepAnalysis={deepAnalysis}
+            aiAnalysis={resultContext.current === aiContext ? aiAnalysis : null}
+            deepAnalysis={resultContext.current === aiContext ? deepAnalysis : null}
             aiLoading={aiLoading}
             deepLoading={deepLoading}
             deepPhase={deepPhase}
