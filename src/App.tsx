@@ -4167,7 +4167,11 @@ function ShoeLibrary({
           </label>
           <label>
             跑鞋照片
-            <input ref={shoeFileInput} type="file" accept="image/*" onChange={(event) => {const next=event.target.files?.[0];if(next){setPhoto(next);setShowOriginal(false);}event.target.value="";}} />
+            <span className="shoe-file-control">
+              <span className="shoe-file-trigger">{photo ? "重新选择" : "选择图片"}</span>
+              <span id="shoe-photo-state" className="shoe-file-status" aria-live="polite">{photo ? "已选择图片" : editingShoe && shoePhotoSrc(editingShoe) ? "已有照片" : "未选择图片"}</span>
+              <input ref={shoeFileInput} type="file" accept="image/*" aria-label="跑鞋照片" aria-describedby="shoe-photo-state" onChange={(event) => {const next=event.target.files?.[0];if(next){setPhoto(next);setShowOriginal(false);}event.target.value="";}} />
+            </span>
           </label>
           {(photoPreview || (editingShoe && shoePhotoSrc(editingShoe))) && (
             <><ShoePhoto key={(photoPreview||shoePhotoSrc(editingShoe!))+showOriginal} className="shoe-preview" src={photoPreview || shoePhotoSrc(editingShoe!)} alt="跑鞋照片预览" original={showOriginal} cache={photoCache}/>

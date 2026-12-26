@@ -1,0 +1,13 @@
+const fs=require('fs'),path=require('path'),assert=require('node:assert/strict');
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE);
+const dist=path.resolve('dist'),out=path.resolve('../track-fit-qa-1226');fs.mkdirSync(out,{recursive:true});
+(async()=>{const b=await chromium.launch({headless:true,executablePath:process.env.BROWSER_BIN});
+try{for(const [width,height] of [[280,500],[320,568],[390,844]])for(const km of [0,3,100.3,1000.3]){
+const ctx=await b.newContext({viewport:{width,height},locale:'zh-CN',deviceScaleFactor:1,reducedMotion:'reduce'});const p=await ctx.newPage();p.setDefaultTimeout(7000);
+const now=new Date().toISOString(),run={id:'fixture',dateTime:now,localDate:now.slice(0,10),distanceKm:km,durationSec:2000,avgPaceSecPerKm:400,avgCadenceSpm:160,avgHeartRateBpm:145,avgPowerW:154,weather:{temperatureC:15,humidityPct:35,aqi:20},notes:'',splits:[],screenshotKeys:[],createdAt:now,updatedAt:now,shoeId:null};
+await ctx.route('**/*',async r=>{const u=new URL(r.request().url()),x=u.pathname;if(u.hostname!=='running.test')return r.abort();if(!x.startsWith('/api/')){const f=path.join(dist,x=='/'?'index.html':x);if(!f.startsWith(dist)||!fs.existsSync(f)||x.startsWith('/local-preview-'))return r.fulfill({status:404,body:''});return r.fulfill({path:f})}
+if(r.request().method()!=='GET')throw Error('Unexpected write');const data=x==='/api/me'?{user:{username:'演示跑者'}}:x==='/api/runs'?{runs:km?[run]:[]}:x==='/api/weights'?{weights:[]}:x==='/api/shoes'?{shoes:[]}:x==='/api/runner-profile'?{profile:null}:x==='/api/ai-settings/deepseek'?{deepseek:{configured:false,customPrompt:'',maskedKey:null}}:{};return r.fulfill({json:data})});
+await p.goto('https://running.test');await p.locator('.c1-track .c1-led').waitFor();await p.waitForTimeout(300);
+const geo=await p.evaluate(()=>{const track=document.querySelector('.c1-track'),inv=track.querySelector('.c1-stadium>g').getScreenCTM().inverse();return [...track.querySelectorAll('.c1-led,.c1-laps,.c1-distance-km,.c1-lap-unit')].map(e=>{const g=e.getBoundingClientRect();let d=Math.max(...[[g.left,g.top],[g.left,g.bottom],[g.right,g.top],[g.right,g.bottom]].map(([x,y])=>{const p=new DOMPoint(x,y).matrixTransform(inv);return Math.hypot(p.x,Math.max(0,Math.abs(p.y)-83))}));return [e.className.baseVal||e.className,Math.round(d*100)/100]})});
+console.log(width,km,JSON.stringify(geo));assert.ok(geo.every(([,d])=>d<99),JSON.stringify(geo));if(width>=320)assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await p.screenshot({path:path.join(out,'跑道-'+width+'-'+km+'km.png')});await ctx.close();
+}}finally{await b.close()}})().catch(e=>{console.error(e);process.exitCode=1});

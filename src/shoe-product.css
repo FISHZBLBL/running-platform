@@ -6,3 +6,22 @@
 .c1-home-shell .shoe-form label.shoe-display-choice {display:flex;flex-direction:row;gap:8px;align-items:center;cursor:pointer;}
 .c1-home-shell .shoe-form .shoe-display-choice input {width:18px;height:18px;min-height:0;margin:0;accent-color:#a6ee30;}
 .c1-home-shell .shoe-image-missing {font-size:12px;color:#aaa;}
+/* The file input is cleared so selecting the same file still triggers change.
+   Keep the actual input focusable/clickable, while showing the React photo
+   state rather than the browser's now-empty native filename. */
+.c1-home-shell .shoe-form .shoe-file-control{
+  position:relative;box-sizing:border-box;display:flex;align-items:center;gap:10px;
+  min-height:52px;padding:7px;border:1px solid var(--fit-form-outline,#444449);
+  border-radius:var(--fit-form-control-radius,14px);background:var(--fit-form-field,#252527)
+}
+.c1-home-shell .shoe-form .shoe-file-trigger{
+  border:1px solid #56565d;border-radius:9px;background:#37373b;color:#f5f5f7;
+  padding:8px 10px;white-space:nowrap
+}
+.c1-home-shell .shoe-form .shoe-file-status{color:#d0d0d7;font-size:13px;min-width:0}
+.c1-home-shell .shoe-form .shoe-file-control input[type=file]{
+  position:absolute;inset:0;opacity:0;width:100%;height:100%;min-height:44px;cursor:pointer
+}
+.c1-home-shell .shoe-form .shoe-file-control:has(input:focus-visible){
+  outline:2px solid var(--fit-lime,#b5f32d);outline-offset:2px
+}
