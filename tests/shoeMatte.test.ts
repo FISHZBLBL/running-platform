@@ -29,6 +29,19 @@ describe("local shoe display matte",()=>{
    expect(r).not.toBeNull();expect(r.pixels[4*(W+0)+3]).toBe(0);
    expect(r.pixels[4*(32*W+40)+3]).toBe(255);expect(s).toEqual(original);
  });
+ it("allows isolated borderline tones only with a dominant intact subject",()=>{
+   const s=make(255,160),p=4*(W*4+4);
+   s.set([222,222,222,255],p);
+   const before=s.slice(),m=shoeMatte(s,W,H);
+   expect(m).not.toBeNull();expect(m!.pixels[p+3]).toBe(0);
+   expect(m!.pixels[4*(32*W+40)+3]).toBe(255);
+   expect(m!.pixels[4*(48*W+50)+3]).toBe(255);
+   expect(s).toEqual(before);
+ });
+ it("retains low contrast or substantial detached content outside the noise budget",()=>{
+   const s=make();for(let k=0;k<4;k++)s.set([220,220,220,255],4*(W*4+4+k));
+   expect(shoeMatte(s,W,H)).toBeNull();
+ });
  it("retains an original when detached strong content is present",()=>{
    const s=make();s.set([110,110,110,255],4*(W*4+4));expect(shoeMatte(s,W,H)).toBeNull();
  });

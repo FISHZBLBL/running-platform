@@ -40,29 +40,41 @@ export function shoeMatte(rgba: Uint8ClampedArray, width: number, height: number
   // compression specks. Find the dominant enclosed silhouette, but only
   // discard tiny, weak detached components. Any separate strong content or
   // genuinely touching object makes the mask ambiguous and keeps the original.
-  const visited=new Uint8Array(n), groups:{start:number;end:number;strong:number}[]=[];
+  const visited=new Uint8Array(n), groups:{start:number;end:number;strong:number;peak:number}[]=[];
   let filled=0;
   for(let i=0;i<n;i++){
     if(marked[i]||visited[i])continue;
     const start=filled;
-    let strong=0;
+    let strong=0,peak=0;
     queue[filled++]=i;visited[i]=1;
     const visit=(j:number)=>{if(!marked[j]&&!visited[j]){visited[j]=1;queue[filled++]=j;}};
     for(let q=start;q<filled;q++){
       const j=queue[q], x=j%width;
+      peak=Math.max(peak,dist[j]);
       if(dist[j]>=32)strong++;
       if(x>0)visit(j-1);if(x<width-1)visit(j+1);
       if(j>=width)visit(j-width);if(j<n-width)visit(j+width);
     }
-    groups.push({start,end:filled,strong});
+    groups.push({start,end:filled,strong,peak});
   }
   if(groups.length>1){
     const main=groups.reduce((a,b)=>a.end-a.start>=b.end-b.start?a:b);
-    let specks=0;
+    let specks=0, borderline=0;
+    // JPEG resampling can put a handful of pixels just above the ordinary
+    // foreground threshold. Relax that cutoff only for a dominant, well
+    // defined product surrounded by minute detached components. No second
+    // item or high-contrast disconnected detail may be silently discarded.
+    const mainArea=main.end-main.start;
+    const nearNoiseBudget=main.strong>=mainArea*.3 ?
+      Math.min(Math.floor(n*.00025),Math.floor(mainArea*.0012)) : 0;
     for(const g of groups){
       if(g===main)continue;
       const count=g.end-g.start;
-      if(g.strong||count>Math.max(2,n*.0015))return null;
+      if(count>Math.max(2,n*.0015))return null;
+      if(g.strong){
+        borderline+=g.strong;
+        if(g.peak>42||count>Math.max(2,n*.0003)||borderline>nearNoiseBudget)return null;
+      }
       specks+=count;
     }
     if(specks>n*.005)return null;
