@@ -1,0 +1,232 @@
+// A local inverse lens. The offscreen source only contains the current buttons,
+// never page pixels. CSS composites the live page beneath the transparent ink.
+const scale = 2;
+const pad = 8;
+const clamp = (n: number) => Math.max(0, Math.min(1, n));
+function smooth(n: number) {
+  const t = clamp(n);
+  return t * t * (3 - 2 * t);
+}
+
+function field(width: number, height: number) {
+  const w = Math.round((width + 2 * pad) * scale), h = Math.round(height * scale);
+  const offsets = new Float32Array(w * h * 3);
+  const radius = height / 2, segment = (width - height) / 2;
+  // Distance from the capsule's medial segment gives the surface normal.
+  // A shallow crown grows into a steeper shoulder, then rejoins the original
+  // image continuously across the lip. Dispersion follows the same normal.
+  for (let j = 0, k = 0; j < h; j++) {
+    const y = (j + .5 - h / 2) / scale;
+    for (let i = 0; i < w; i++) {
+      const x = (i + .5 - w / 2) / scale;
+      const nx = Math.sign(x) * Math.max(0, Math.abs(x) - segment);
+      const r = Math.sqrt(nx * nx + y * y);
+      const depth = radius - r;
+      const aperture = smooth((depth + pad) / 14);
+      const shoulder = smooth((20 - depth) / 15);
+      const bend = shoulder * 4.1 / Math.max(1, r);
+      offsets[k++] = -scale * aperture * (.072 * x + bend * nx);
+      offsets[k++] = -scale * aperture * (.09 * y + .88 * bend * y);
+      offsets[k++] = shoulder * .046;
+    }
+  }
+  return { w, h, offsets };
+}
+
+// NavIcon uses currentColor paths with optional groups, opacity and evenodd
+// fills. Read the mounted variant, including its actual viewBox and CSS size.
+function paintButton(ctx: CanvasRenderingContext2D, button: HTMLButtonElement, bounds: DOMRect) {
+  const svg = button.querySelector("svg")!;
+  const rect = svg.getBoundingClientRect(), box = svg.viewBox.baseVal;
+  const style = getComputedStyle(button);
+  ctx.save();
+  ctx.fillStyle = ctx.strokeStyle = style.color;
+  ctx.translate(rect.x - bounds.x, rect.y - bounds.y);
+  ctx.scale(rect.width / box.width, rect.height / box.height);
+  ctx.translate(-box.x, -box.y);
+  for (const path of svg.querySelectorAll("path")) {
+    const pen = getComputedStyle(path);
+    const outline = new Path2D(path.getAttribute("d")!);
+    ctx.globalAlpha = Number(pen.opacity);
+    if (pen.fill !== "none") ctx.fill(outline, pen.fillRule as CanvasFillRule);
+    if (pen.stroke !== "none") {
+      ctx.lineWidth = parseFloat(pen.strokeWidth);
+      ctx.lineCap = pen.strokeLinecap as CanvasLineCap;
+      ctx.lineJoin = pen.strokeLinejoin as CanvasLineJoin;
+      ctx.stroke(outline);
+    }
+  }
+  ctx.restore();
+  const text = button.querySelector("span")!;
+  const label = text.getBoundingClientRect();
+  ctx.fillStyle = style.color;
+  ctx.font = style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text.textContent!, label.x + label.width / 2 - bounds.x, label.y + label.height / 2 - bounds.y);
+}
+
+// Sample premultiplied ink, so a thin stroke never acquires the colour of a
+// transparent neighbour. Pack coverage and intensity to avoid per-pixel GC.
+function sample(data: Uint8ClampedArray, stride: number, x: number, y: number, channel: number) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x - ix, fy = y - iy;
+  const p = iy * stride + ix * 4, q = p + stride;
+  const a = data[p + 3] * (1 - fx) * (1 - fy), b = data[p + 7] * fx * (1 - fy);
+  const c = data[q + 3] * (1 - fx) * fy, d = data[q + 7] * fx * fy;
+  const intensity = a * data[p + channel] + b * data[p + 4 + channel] +
+    c * data[q + channel] + d * data[q + 4 + channel];
+  return (Math.round(a + b + c + d) << 16) | Math.round(intensity);
+}
+
+function warp(source: ImageData, output: ImageData, map: ReturnType<typeof field>, left: number, power: number) {
+  const { w, h, offsets } = map;
+  const { data, width } = source, stride = width * 4;
+  const dest = output.data;
+  dest.set(data);
+  const start = Math.max(0, -left), end = Math.min(w, width - left);
+  for (let y = 1; y < h - 1; y++) {
+    let k = (y * w + start) * 3;
+    for (let i = start; i < end; i++) {
+      const x = i + left, p = y * stride + x * 4;
+      const dx = offsets[k++] * power, dy = offsets[k++] * power, split = offsets[k++];
+      const u = x + dx, v = y + dy;
+      if (u < 2 || u >= width - 3 || v < 2 || v >= h - 3) continue;
+      const r = sample(data, stride, u - dx * split, v - dy * split, 0);
+      const g = sample(data, stride, u, v, 1);
+      const b = sample(data, stride, u + dx * split, v + dy * split, 2);
+      const a = Math.max(r, g, b) >>> 16;
+      dest[p + 3] = a;
+      if (!a) continue;
+      dest[p] = (r & 65535) / a;
+      dest[p + 1] = (g & 65535) / a;
+      dest[p + 2] = (b & 65535) / a;
+    }
+  }
+}
+
+// The browser samples its own backdrop. Give the compositor just a small
+// surface-normal map, generated once per geometry, never per pointer event.
+function backdrop(nav: HTMLElement, map: ReturnType<typeof field>) {
+  if (!("chrome" in window) || !CSS.supports("backdrop-filter", "url(#nav-surface)")) return;
+  const surface = document.createElement("canvas");
+  surface.width = map.w - 2 * pad * scale;
+  surface.height = map.h;
+  const ctx = surface.getContext("2d");
+  if (!ctx) return;
+  const pixels = ctx.createImageData(surface.width, surface.height);
+  for (let j = 0, p = 0; j < map.h; j++) {
+    for (let i = 0; i < surface.width; i++) {
+      const k = (j * map.w + i + pad * scale) * 3;
+      pixels.data[p++] = 128 + map.offsets[k] * 10;
+      pixels.data[p++] = 128 + map.offsets[k + 1] * 10;
+      pixels.data[p++] = 0;
+      pixels.data[p++] = 255;
+    }
+  }
+  ctx.putImageData(pixels, 0, 0);
+  // Percentages here can resolve against the SVG defs' zero-sized viewport.
+  const image = nav.querySelector("feImage")!;
+  const lens = getComputedStyle(nav, "::before");
+  image.setAttribute("width", lens.width);
+  image.setAttribute("height", lens.height);
+  image.setAttribute("href", surface.toDataURL());
+  nav.dataset.surface = "";
+}
+
+export function createOptics(nav: HTMLElement) {
+  const prefs = matchMedia("(prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce), (forced-colors: active)");
+  const device = navigator as Navigator & {deviceMemory?: number};
+  if (!window.Path2D || (device.deviceMemory ?? 8) <= 2 || (device.hardwareConcurrency || 8) <= 2) return;
+  const canvas = nav.querySelector("canvas")!;
+  const buttons = [...nav.querySelectorAll("button")];
+  let frame = 0, release = 0, slow = 0, disabled = false;
+  let geometry: ReturnType<typeof prepare> | undefined;
+  let source: ImageData | undefined, selected = -1;
+
+  function prepare(bounds: DOMRect, lens: CSSStyleDeclaration) {
+    canvas.width = Math.round(bounds.width * scale);
+    canvas.height = Math.round(bounds.height * scale);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas unavailable");
+    const buffer = document.createElement("canvas");
+    buffer.width = canvas.width;
+    buffer.height = canvas.height;
+    const ink = buffer.getContext("2d", {willReadFrequently: true})!;
+    ink.scale(scale, scale);
+    const map = field(parseFloat(lens.width) * 1.06, bounds.height);
+    const output = ctx.createImageData(canvas.width, canvas.height);
+    backdrop(nav, map);
+    return { ctx, ink, map, output };
+  }
+
+  function clear() {
+    cancelAnimationFrame(frame);
+    frame = release = 0;
+    selected = -1;
+    source = undefined;
+    nav.removeAttribute("data-refracting");
+  }
+  function draw() {
+    frame = 0;
+    if (disabled || prefs.matches || document.hidden) return clear();
+    const start = performance.now();
+    const power = release ? 1 - smooth((start - release) / 180) : 1;
+    if (!power) return clear();
+    try {
+      const bounds = nav.getBoundingClientRect(), lens = getComputedStyle(nav, "::before");
+      if (!geometry || canvas.width !== Math.round(bounds.width * scale) || canvas.height !== Math.round(bounds.height * scale)) {
+        geometry = prepare(bounds, lens);
+        source = undefined;
+      }
+      const {ctx, ink, map, output} = geometry;
+      const lit = buttons.findIndex(b => b.dataset.lit);
+      if (!source || lit !== selected) {
+        ink.clearRect(0, 0, bounds.width, bounds.height);
+        for (const button of buttons) paintButton(ink, button, bounds);
+        source = ink.getImageData(0, 0, canvas.width, canvas.height);
+        selected = lit;
+      }
+      const center = parseFloat(lens.left) + parseFloat(lens.width) / 2;
+      warp(source, output, map, Math.round(center * scale - map.w / 2), power);
+      ctx.putImageData(output, 0, 0);
+      nav.dataset.refracting = "";
+      slow = performance.now() - start > 14 ? slow + 1 : 0;
+      if (slow >= 3) { disabled = true; clear(); }
+      else if (release) schedule();
+    } catch {
+      // Missing or lost canvas, restricted readback, unsupported SVG, etc.
+      disabled = true;
+      clear();
+    }
+  }
+  function schedule() {
+    if (!frame && !disabled && !prefs.matches) frame = requestAnimationFrame(draw);
+  }
+  function disable() { disabled = true; clear(); }
+  // Prepare the two small buffers between contact and crossing the horizontal
+  // threshold. No frame loop runs while the finger or the bar is stationary.
+  function warm() {
+    if (geometry || disabled || prefs.matches || document.hidden) return;
+    try {
+      geometry = prepare(nav.getBoundingClientRect(), getComputedStyle(nav, "::before"));
+    } catch { disable(); }
+  }
+  prefs.addEventListener?.("change", clear);
+  nav.addEventListener("pointerdown", warm, {passive:true});
+  canvas.addEventListener("contextlost", disable);
+  return {
+    move() { release = 0; schedule(); },
+    settle() {
+      if (!nav.hasAttribute("data-refracting") || document.hidden) return clear();
+      release = performance.now();
+      schedule();
+    },
+    dispose() {
+      prefs.removeEventListener?.("change", clear);
+      nav.removeEventListener("pointerdown", warm);
+      canvas.removeEventListener("contextlost", disable);
+      clear();
+    }
+  };
+}

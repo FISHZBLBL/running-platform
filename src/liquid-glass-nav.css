@@ -38,6 +38,24 @@
   }
 }
 .c1-home-shell .view-tabs[data-dragging]::before{transition:none;transform:scale(1.015,1.025)}
+.c1-home-shell .view-tabs .nav-optics{position:absolute;width:0;height:0;pointer-events:none}
+.c1-home-shell .view-tabs:is([data-dragging],[data-refracting]) button{transition:none}
+.c1-home-shell .view-tabs canvas{
+  display:none;position:absolute;inset:0;width:100%;height:100%;z-index:3;
+  pointer-events:none;filter:drop-shadow(0 1px 1px #0009);
+}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none){
+  .c1-home-shell .view-tabs[data-refracting] canvas{display:block}
+  .c1-home-shell .view-tabs[data-refracting] button{opacity:0}
+  .c1-home-shell .view-tabs[data-refracting][data-dragging]::before{
+    transform:scale(1.06,1.035);
+    border-color:#ffffff62;
+    box-shadow:inset 0 1px 1px #ffffff75,inset 0 -1px 1px #ffffff9e,inset 2px 0 5px #ffffff26,inset -2px 0 4px #ffffff40,0 3px 8px #0006;
+  }
+  .c1-home-shell .view-tabs[data-refracting][data-dragging][data-surface]::before{
+    backdrop-filter:url(#nav-surface) blur(.65px) saturate(1.58) brightness(1.2);
+  }
+}
 .c1-home-shell .view-tabs button,.c1-home-shell .view-tabs button.active{
   position:relative;z-index:2;min-width:0;min-height:44px;gap:3px;padding:1px 0;margin:0;
   background:transparent;box-shadow:none;border:0;color:#f7f7f8;text-shadow:0 1px 3px #000a;

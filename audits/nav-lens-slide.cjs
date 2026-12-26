@@ -1,10 +1,18 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
-const dist=path.resolve('dist'),out=process.env.NAV_QA_DIR||path.resolve('../nav-lens-qa-1226');
+const dist=path.resolve('dist'),out=process.env.NAV_QA_DIR||path.resolve('backups/optics-review/regression');
 fs.mkdirSync(out,{recursive:true});
 (async()=>{const browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_BIN});
 try{for(const [width,height] of [[390,844],[320,568],[390,500]]){
- const ctx=await browser.newContext({viewport:{width,height},hasTouch:true,isMobile:true,locale:'zh-CN',deviceScaleFactor:1}),page=await ctx.newPage(),cdp=await ctx.newCDPSession(page);
+ const ctx=await browser.newContext({viewport:{width,height},hasTouch:true,isMobile:true,locale:'zh-CN',deviceScaleFactor:Number(process.env.NAV_DPR||2)}),page=await ctx.newPage(),cdp=await ctx.newCDPSession(page);
+ await page.addInitScript(()=>{
+   window.navPaints=0;
+   const put=CanvasRenderingContext2D.prototype.putImageData;
+   CanvasRenderingContext2D.prototype.putImageData=function(...args){
+     if(this.canvas.closest('nav.view-tabs'))window.navPaints++;
+     return put.apply(this,args);
+   };
+ });
  const issues=[],writes=[],confirms=[];let allow=false;
  page.on('pageerror',e=>issues.push(String(e)));page.on('dialog',async d=>{confirms.push(d.message());await (allow?d.accept():d.dismiss())});
  const d=new Date().toISOString(),take=(i)=>new Date(Date.now()-i*86400000*2).toISOString();
@@ -19,6 +27,18 @@ try{for(const [width,height] of [[390,844],[320,568],[390,500]]){
  assert.ok(cb.height>=44);assert.ok(gg.y+gg.height<=height-8);assert.ok(gg.x>=8);
  const touch=(type,points=[])=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:points.map(([x,y,id=1])=>({x,y,id,radiusX:2,radiusY:2,force:.65}))});
  const start=(i)=>touch('touchStart',[[x(i),y]]),mv=(i)=>touch('touchMove',[[x(i),y]]),end=()=>touch('touchEnd');
+ const refracts=()=>nav.evaluate(n=>n.hasAttribute('data-refracting'));
+ const idle=async()=>{const count=await page.evaluate(()=>window.navPaints);await page.waitForTimeout(300);assert.equal(await page.evaluate(()=>window.navPaints),count)};
+ assert.equal(await page.title(),'Running Platform');
+ assert.equal(await page.locator('vite-error-overlay').count(),0);
+ assert.equal(await nav.getByRole('button').count(),5);
+ await start(0);await mv(.34);await page.waitForSelector('.view-tabs[data-refracting]',{timeout:2000});
+ const firstInk=await nav.locator('canvas').evaluate(c=>c.toDataURL());
+ await mv(.48);await page.waitForTimeout(100);
+ assert.notEqual(await nav.locator('canvas').evaluate(c=>c.toDataURL()),firstInk,'same selection, different lens positions');
+ assert.equal(await current(),'主页');assert.equal(await nav.locator('[data-lit]').innerText(),'主页');
+ await idle();await touch('touchCancel');await page.waitForTimeout(400);
+ assert.equal(await refracts(),false);await idle();
  async function captured(n){await page.screenshot({path:path.join(out,'frame-'+String(n).padStart(2,'0')+'.png')})}
  if(width===390&&height===844){await page.waitForTimeout(450);await captured(0);await page.screenshot({path:path.join(out,'home.png')})}
  if(width===390&&height===500){
@@ -56,6 +76,12 @@ try{for(const [width,height] of [[390,844],[320,568],[390,500]]){
  await btn.nth(2).focus();await page.keyboard.press('Enter');assert.equal(await current(),'跑力值');await page.keyboard.press('Tab');await page.keyboard.press('Space');assert.equal(await current(),'预测建议');
  await page.touchscreen.tap(x(0),y);await page.touchscreen.tap(x(4),y);assert.equal(await current(),'鞋库');
  await page.emulateMedia({reducedMotion:'reduce'});assert.ok(parseFloat(await nav.evaluate(n=>getComputedStyle(n,'::before').transitionDuration))<.001);
+ for(const media of [{reducedMotion:'reduce'},{reducedMotion:'no-preference',forcedColors:'active'}]){
+   await page.emulateMedia(media);await start(4);await mv(2.5);await page.waitForTimeout(80);
+   assert.equal(await refracts(),false);assert.equal(await btn.first().evaluate(b=>getComputedStyle(b).opacity),'1');
+   await touch('touchCancel');assert.equal(await current(),'鞋库');
+ }
+ await page.emulateMedia({forcedColors:'none'});
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));assert.deepEqual(issues,[]);assert.deepEqual(writes,[]);console.log(width,height,'touch/keyboard/current/dirty-state/long-press/cancel/multi/rapid taps/no API writes passed');
  await ctx.close();
 }}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});

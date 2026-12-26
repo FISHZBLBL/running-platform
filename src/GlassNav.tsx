@@ -1,5 +1,6 @@
-import {useEffect,useRef,useState,type CSSProperties,type PointerEvent as ReactPointer} from "react";
+import {useEffect,useLayoutEffect,useRef,useState,type CSSProperties,type PointerEvent as ReactPointer} from "react";
 import {NavIcon} from "./NavIcon";
+import {createOptics} from "./navOptics";
 
 const tabs=[["home","主页"],["records","记录"],["vdot","跑力值"],["prediction","预测建议"],["shoes","鞋库"]] as const;
 type Page=(typeof tabs)[number][0];
@@ -8,14 +9,22 @@ const clamp=(n:number)=>Math.max(0,Math.min(tabs.length-1,n));
 export function GlassNav({active,onSelect}:{active:Page;onSelect:(page:Page)=>void}){
   const nav=useRef<HTMLElement>(null),press=useRef<Press|null>(null),blocked=useRef(false);
   const [hover,setHover]=useState<number|null>(null);
+  const optics=useRef<ReturnType<typeof createOptics>>();
   const index=tabs.findIndex(([p])=>p===active);
   function reset(){
     press.current=null;
     nav.current?.style.removeProperty("--glass-position");
     nav.current?.removeAttribute("data-dragging");
+    optics.current?.settle();
     setHover(null);
   }
   function cancel(){if(press.current)blocked.current=true;reset();}
+  useEffect(()=>{
+    optics.current=createOptics(nav.current!);
+    return ()=>optics.current?.dispose();
+  },[]);
+  // Continuous pointer events may be painted before React commits the new SVG.
+  useLayoutEffect(()=>{if(hover!==null)optics.current?.move()},[hover]);
   useEffect(()=>{
     const blur=()=>cancel(), visibility=()=>{if(document.hidden)cancel()};
     const otherFinger=(e:PointerEvent)=>{if(press.current&&e.pointerId!==press.current.id)cancel()};
@@ -47,6 +56,7 @@ export function GlassNav({active,onSelect}:{active:Page;onSelect:(page:Page)=>vo
     const pos=clamp((e.clientX-p.first)/p.step);
     e.currentTarget.style.setProperty("--glass-position",String(pos));
     setHover(Math.round(pos));
+    optics.current?.move();
   }
   function up(e:ReactPointer<HTMLElement>){
     const p=press.current;if(!p||p.id!==e.pointerId)return;
@@ -60,8 +70,17 @@ export function GlassNav({active,onSelect}:{active:Page;onSelect:(page:Page)=>vo
     onLostPointerCapture={e=>{if(press.current?.id===e.pointerId)cancel()}}
     onContextMenu={e=>{e.preventDefault();cancel()}}
     onClickCapture={e=>{if(e.detail!==0&&blocked.current){e.preventDefault();e.stopPropagation()}}}>
+    <canvas aria-hidden="true"/>
+    <svg className="nav-optics" aria-hidden="true" focusable="false" width="0" height="0">
+      <defs>
+        <filter id="nav-surface" x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
+          <feImage x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="surface"/>
+          <feDisplacementMap in="SourceGraphic" in2="surface" xChannelSelector="R" yChannelSelector="G" scale="18"/>
+        </filter>
+      </defs>
+    </svg>
     {tabs.map(([page,label],i)=><button key={page} type="button" className={page===active?"active":""}
       data-lit={(hover??index)===i?"true":undefined} aria-current={page===active?"page":undefined}
-      onClick={()=>onSelect(page)}><NavIcon index={i} selected={(hover??index)===i}/>{label}</button>)}
+      onClick={()=>onSelect(page)}><NavIcon index={i} selected={(hover??index)===i}/><span>{label}</span></button>)}
   </nav>;
 }
