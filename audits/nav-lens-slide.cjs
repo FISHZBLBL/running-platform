@@ -31,31 +31,49 @@ try{for(const [width,height] of [[390,844],[320,568],[390,500]]){
  const idle=async()=>{const count=await page.evaluate(()=>window.navPaints);await page.waitForTimeout(300);assert.equal(await page.evaluate(()=>window.navPaints),count)};
  const resting=async()=>{
    await page.waitForSelector('nav.view-tabs:not([data-refracting]):not([data-pressed])',{timeout:1200});
+   // The compositor can finish the opacity transition a frame after JS sleeps.
+   // Count paints throughout that window, then check the final appearance.
+   await idle();
    assert.deepEqual(await nav.evaluate(n=>{
      const lens=getComputedStyle(n,'::before'),selection=getComputedStyle(n.querySelector('.nav-selection'));
      return [lens.visibility,lens.opacity,lens.backdropFilter,selection.opacity,getComputedStyle(n.querySelector('canvas')).display];
    }),['hidden','0','none','1','none']);
-   await idle();
  };
  assert.equal(await page.title(),'Running Platform');
  assert.equal(await page.locator('vite-error-overlay').count(),0);
  assert.equal(await nav.getByRole('button').count(),5);
  await resting();assert.equal(await page.evaluate(()=>window.navPaints),0);
  await start(0);await page.waitForSelector('.view-tabs[data-pressed][data-refracting]',{timeout:2000});
+ const pose=()=>nav.evaluate(n=>{
+   const m=new DOMMatrixReadOnly(getComputedStyle(n,'::before').transform);
+   return {x:m.a,y:m.d,offset:m.e};
+ });
+ await page.waitForTimeout(320);
+ assert.deepEqual(await pose(),{x:1.06,y:1.035,offset:0});
  await idle();assert.equal(await current(),'主页');
+ await touch('touchCancel');await resting();await start(0);
  await mv(.34);await page.waitForSelector('.view-tabs[data-dragging]',{timeout:2000});
  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
  const firstInk=await nav.locator('canvas').evaluate(c=>c.toDataURL());
  await mv(.48);await page.waitForTimeout(100);
  assert.notEqual(await nav.locator('canvas').evaluate(c=>c.toDataURL()),firstInk,'same selection, different lens positions');
  assert.equal(await current(),'主页');assert.equal(await nav.locator('[data-lit]').innerText(),'主页');
- await idle();await touch('touchCancel');await page.waitForTimeout(400);
+ await page.waitForTimeout(300);await idle();await touch('touchCancel');await page.waitForTimeout(400);
  assert.equal(await refracts(),false);await resting();
  const selectedColor=await btn.first().evaluate(b=>getComputedStyle(b).color);
  await start(3);await page.waitForSelector('.view-tabs[data-pressed]',{timeout:1200});
  assert.equal(await current(),'主页');assert.equal(await nav.locator('[data-lit]').innerText(),'预测建议');
  assert.equal(await btn.nth(3).evaluate(b=>getComputedStyle(b).color),selectedColor);
  await touch('touchCancel');await resting();assert.equal(await nav.locator('[data-lit]').innerText(),'主页');
+ // Reverse a swipe, then pick up the lens before its return has finished.
+ await start(0);await page.waitForTimeout(300);
+ for(const pos of [.4,.9,1.3,1.8,2.3])await mv(pos);
+ const right=await pose();assert.ok(right.x>1.06&&right.y<1.035&&right.offset<0,JSON.stringify(right));
+ for(const pos of [2,1.7,1.4,1.1,.8])await mv(pos);
+ const left=await pose();assert.ok(left.offset>0&&left.x>1.06,JSON.stringify(left));
+ await touch('touchCancel');await page.waitForTimeout(55);await start(4);await page.waitForTimeout(320);
+ assert.ok(await refracts());assert.equal(await current(),'主页');
+ assert.equal(await nav.locator('[data-lit]').innerText(),'鞋库');await touch('touchCancel');await resting();
  async function captured(n){await page.screenshot({path:path.join(out,'frame-'+String(n).padStart(2,'0')+'.png')})}
  if(width===390&&height===844){await page.waitForTimeout(450);await captured(0);await page.screenshot({path:path.join(out,'home.png')})}
  if(width===390&&height===500){

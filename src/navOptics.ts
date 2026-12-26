@@ -1,3 +1,5 @@
+import {createNavSpring, heldScale} from "./navSpring";
+
 // A local inverse lens. The offscreen source only contains the current buttons,
 // never page pixels. CSS composites the live page beneath the transparent ink.
 const scale = 2;
@@ -88,17 +90,29 @@ function sample(data: Uint8ClampedArray, stride: number, x: number, y: number, c
   return (Math.round(a + b + c + d) << 16) | Math.round(intensity);
 }
 
-function warp(source: ImageData, output: ImageData, map: ReturnType<typeof field>, left: number, power: number) {
+function warp(source: ImageData, output: ImageData, map: ReturnType<typeof field>,
+              center: number, sx: number, sy: number, power: number) {
   const { w, h, offsets } = map;
   const { data, width } = source, stride = width * 4;
   const dest = output.data;
   dest.set(data);
-  const start = Math.max(0, -left), end = Math.min(w, width - left);
+  // Inverse-transform each output pixel into the original optical field.
+  // Interpolate the field, never the rendered labels or a previous frame.
+  const origin = center * scale - w * sx / 2;
+  const left = sx === 1 ? Math.round(origin) : origin;
+  const start = Math.max(0, Math.ceil(left)), end = Math.min(width, left + (w - 1) * sx);
+  const row = w * 3;
   for (let y = 1; y < h - 1; y++) {
-    let k = (y * w + start) * 3;
-    for (let i = start; i < end; i++) {
-      const x = i + left, p = y * stride + x * 4;
-      const dx = offsets[k++] * power, dy = offsets[k++] * power, split = offsets[k++];
+    const fy = (y - h / 2) / sy + h / 2;
+    if (fy < 0 || fy >= h - 1) continue;
+    const iy = Math.floor(fy), ty = fy - iy;
+    for (let x = start; x < end; x++) {
+      const fx = (x - left) / sx, ix = Math.floor(fx), tx = fx - ix;
+      const k = iy * row + ix * 3, j = k + row, p = y * stride + x * 4;
+      const tl = (1 - tx) * (1 - ty), tr = tx * (1 - ty), bl = (1 - tx) * ty, br = tx * ty;
+      const dx = (offsets[k]*tl + offsets[k+3]*tr + offsets[j]*bl + offsets[j+3]*br) * power * sx;
+      const dy = (offsets[k+1]*tl + offsets[k+4]*tr + offsets[j+1]*bl + offsets[j+4]*br) * power * sy;
+      const split = offsets[k+2]*tl + offsets[k+5]*tr + offsets[j+2]*bl + offsets[j+5]*br;
       const u = x + dx, v = y + dy;
       if (u < 2 || u >= width - 3 || v < 2 || v >= h - 3) continue;
       const r = sample(data, stride, u - dx * split * redRatio, v - dy * split * redRatio, 0);
@@ -152,6 +166,7 @@ export function createOptics(nav: HTMLElement) {
   const buttons = [...nav.querySelectorAll("button")];
   let frame = 0, release = 0, slow = 0, disabled = false;
   let tapTimer = 0, contact = 0;
+  let spring = createNavSpring();
   let geometry: ReturnType<typeof prepare> | undefined;
   let source: ImageData | undefined, selected = -1;
 
@@ -165,7 +180,7 @@ export function createOptics(nav: HTMLElement) {
     buffer.height = canvas.height;
     const ink = buffer.getContext("2d", {willReadFrequently: true})!;
     ink.scale(scale, scale);
-    const map = field(parseFloat(lens.width) * 1.06, bounds.height);
+    const map = field(parseFloat(lens.width) * heldScale.x, bounds.height);
     const output = ctx.createImageData(canvas.width, canvas.height);
     backdrop(nav, map);
     return { ctx, ink, map, output };
@@ -180,12 +195,15 @@ export function createOptics(nav: HTMLElement) {
     source = undefined;
     nav.removeAttribute("data-refracting");
     nav.removeAttribute("data-pressed");
+    nav.style.removeProperty("--nav-offset");
+    nav.style.removeProperty("--nav-scale");
+    spring = createNavSpring();
   }
   function draw() {
     frame = 0;
     if (disabled || prefs.matches || document.hidden) return clear();
     const start = performance.now();
-    const power = release ? 1 - smooth((start - release) / 180) : 1;
+    const power = release ? 1 - smooth((start - release) / 220) : 1;
     if (!power) return clear();
     try {
       // Interrupt an unfinished return before reading the new lens position.
@@ -203,13 +221,20 @@ export function createOptics(nav: HTMLElement) {
         source = ink.getImageData(0, 0, canvas.width, canvas.height);
         selected = lit;
       }
-      const center = parseFloat(lens.left) + parseFloat(lens.width) / 2;
-      warp(source, output, map, Math.round(center * scale - map.w / 2), power);
+      const width = parseFloat(lens.width);
+      const target = parseFloat(lens.left) + width / 2;
+      const pose = spring(start, target, !release, nav.hasAttribute("data-dragging"));
+      // Keep the rim inside the screen gutter even on a fast edge flick.
+      const half = width * pose.x / 2;
+      const center = Math.min(bounds.width + 8 - half, Math.max(half - 8, target + pose.offset));
+      nav.style.setProperty("--nav-offset", (center - target) + "px");
+      nav.style.setProperty("--nav-scale", pose.x + "," + pose.y);
+      warp(source, output, map, center, pose.x / heldScale.x, pose.y / heldScale.y, power);
       ctx.putImageData(output, 0, 0);
       nav.dataset.refracting = "";
       slow = performance.now() - start > 14 ? slow + 1 : 0;
       if (slow >= 3) { disabled = true; clear(); }
-      else if (release) schedule();
+      else if (release || pose.moving) schedule();
     } catch {
       // Missing or lost canvas, restricted readback, unsupported SVG, etc.
       disabled = true;
