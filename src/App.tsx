@@ -19,10 +19,8 @@ import {
   buildOverviewMetricSupplement,
   extractRunDraftFromText as extractRunDraftFromOcrText,
   type SplitDraft,
-  type SplitMetricField,
-  type SplitOcrResult
+  type SplitMetricField
 } from "./ocr";
-import { buildHeartRateBaseline, type HeartRateBaseline } from "@shared/physiology";
 import { buildPrediction, buildPredictionBacktest } from "@shared/predictions";
 import { buildWeekSummary, calendarDateFromDateTime, findLikelyDuplicate, resolveRunTime, runInputMinute, runLocalDate, runLocalMonth } from "@shared/runDates";
 import { normalizeTailDurationInput } from "@shared/timeInputs";
@@ -463,285 +461,6 @@ function HistoryDataBadge({
       <span className="badge-check" aria-hidden="true">{present ? "✓" : "×"}</span>
     </span>
   );
-}
-
-function normalizeDurationToken(value: string): string {
-  const parts = value.split(":");
-  if (parts.length === 2 && parts[0].length === 3) {
-    return `${parts[0][0]}:${parts[0].slice(1)}:${parts[1]}`;
-  }
-  return value;
-}
-
-function sectionAfterLabel(text: string, label: RegExp, stopLabels: string[]): string {
-  const match = label.exec(text);
-  if (!match || match.index === undefined) return "";
-  const start = match.index + match[0].length;
-  const stop = stopLabels
-    .map((item) => text.indexOf(item, start))
-    .filter((index) => index >= 0)
-    .sort((a, b) => a - b)[0];
-  return text.slice(start, stop ?? start + 120);
-}
-
-function metricInRange(section: string, min: number, max: number): string | null {
-  const matches = [...section.matchAll(/\d+(?:\.\d+)?/g)].map((match) => Number(match[0]));
-  const value = matches.find((item) => item >= min && item <= max);
-  return value === undefined ? null : String(value);
-}
-
-function formatPaceCandidate(minutesText: string, secondsText: string): string | null {
-  const minutes = Number(minutesText);
-  const seconds = Number(secondsText);
-  if (minutes < 2 || minutes > 15 || seconds < 0 || seconds >= 60) return null;
-  return `${minutes}:${String(seconds).padStart(2, "0")}`;
-}
-
-function extractPaceValue(text: string, section: string): string | null {
-  const pacePatterns = [
-    /(\d{1,2})\s*['′’‘＇´:：]\s*(\d{2})\s*(?:['"″”]|''|’’|…|\d|\s){0,5}(?:[\/／]?\s*(?:km|KM|公里))/,
-    /(\d{1,2})\s+(\d{2})\s*(?:"|″|”|''|’’)?\s*(?:[\/／]\s*(?:km|KM|公里))/,
-    /(\d{1,2})\s*['′’‘＇´:：]\s*(\d{2})\s*(?:"|″|”|''|’’)?/
-  ];
-  for (const pattern of pacePatterns) {
-    const match = section.match(pattern);
-    if (!match) continue;
-    const value = formatPaceCandidate(match[1], match[2]);
-    if (value) return value;
-  }
-
-  const labeledMatch = text.match(
-    /(?:平均配速|配速).{0,180}?(\d{1,2})\s*['′’‘＇´:：]\s*(\d{2})\s*(?:['"″”]|''|’’|…|\d|\s){0,5}(?:[\/／]?\s*(?:km|KM|公里))/
-  );
-  if (labeledMatch) return formatPaceCandidate(labeledMatch[1], labeledMatch[2]);
-
-  const unitMatch = text.match(/(\d{1,2})\s*['′’‘＇´:：]\s*(\d{2})\s*(?:['"″”]|''|’’|…|\d|\s){0,5}(?:[\/／]?\s*(?:km|KM|公里))/);
-  return unitMatch ? formatPaceCandidate(unitMatch[1], unitMatch[2]) : null;
-}
-
-function extractCadenceValue(text: string, section: string): string | null {
-  const unitMatch = text.match(/(\d{2,3})\s*(?:步\s*[\/／]\s*(?:分|分钟|分鐘)|步\s*(?:分|分钟|分鐘)|spm|SPM)/);
-  if (unitMatch) {
-    const value = Number(unitMatch[1]);
-    if (value >= 120 && value <= 230) return String(value);
-  }
-  return metricInRange(section, 120, 230);
-}
-
-function normalizeSplitText(text: string): string {
-  return text
-    .replace(/[，,]/g, "")
-    .replace(/[：]/g, ":")
-    .replace(/[／]/g, "/")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function normalizeOcrLine(line: string): string {
-  return line
-    .replace(/[，,]/g, "")
-    .replace(/[：]/g, ":")
-    .replace(/[／]/g, "/")
-    .replace(/[′’‘＇´]/g, "'")
-    .replace(/[″”]/g, '"')
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function splitOcrLines(text: string): string[] {
-  return text
-    .split(/\r?\n/)
-    .map(normalizeOcrLine)
-    .filter(Boolean);
-}
-
-function splitLinesAfter(lines: string[], labels: string[]): string[] {
-  const index = lines.findIndex((line) => labels.some((label) => line.includes(label)));
-  return index >= 0 ? lines.slice(index + 1) : lines;
-}
-
-function numberInLine(line: string, min: number, max: number): string | null {
-  const values = [...line.matchAll(/\d+(?:\.\d+)?/g)].map((match) => Number(match[0]));
-  const value = values.find((item) => item >= min && item <= max);
-  return value === undefined ? null : String(value);
-}
-
-function paceFromLine(line: string): string | null {
-  const direct = extractPaceValue(line, line);
-  if (direct) return direct;
-  const compact = line.match(/(?:^|\D)(\d{1,2})\s*(\d{2})\s*(?:"|''|’’|公里|km|KM)/);
-  return compact ? formatPaceCandidate(compact[1], compact[2]) : null;
-}
-
-function parseTimePaceHeartSplits(lines: string[]): SplitDraft[] {
-  const source = splitLinesAfter(lines, ["时间", "配速"]);
-  const splits: SplitDraft[] = [];
-  let pendingTime = "";
-  let pendingPace = "";
-
-  for (const line of source) {
-    const timeMatch = line.match(/\b(\d{1,2}:\d{2})\b/);
-    if (timeMatch && !pendingTime) {
-      pendingTime = timeMatch[1];
-      continue;
-    }
-
-    const pace = paceFromLine(line);
-    if (pace) {
-      pendingPace = pace;
-      continue;
-    }
-
-    const heartRate = line.includes("次") || /bpm|BPM/.test(line) ? numberInLine(line, 60, 220) : null;
-    if (heartRate && (pendingTime || pendingPace)) {
-      splits.push({
-        ...emptySplit,
-        distanceKm: "1",
-        pace: pendingPace || pendingTime,
-        heartRateBpm: heartRate
-      });
-      pendingTime = "";
-      pendingPace = "";
-    }
-  }
-
-  return splits;
-}
-
-function parseEffortSplits(lines: string[]): SplitDraft[] {
-  const source = splitLinesAfter(lines, ["心率", "功率", "步频"]);
-  const splits: SplitDraft[] = [];
-  let pendingHeartRate = "";
-  let pendingPower = "";
-
-  for (const line of source) {
-    const heartRate = line.includes("次") || /bpm|BPM/.test(line) ? numberInLine(line, 60, 220) : null;
-    if (heartRate && !pendingHeartRate) {
-      pendingHeartRate = heartRate;
-      continue;
-    }
-
-    const power = /瓦|W|w|FR|R\b|K\b/.test(line) ? numberInLine(line, 50, 600) : null;
-    if (power && pendingHeartRate && !pendingPower) {
-      pendingPower = power;
-      continue;
-    }
-
-    const cadence = /步|spm|SPM|%\s*\/\s*(?:9|%)/.test(line) ? numberInLine(line, 120, 230) : null;
-    if (cadence && pendingHeartRate) {
-      splits.push({
-        ...emptySplit,
-        distanceKm: "1",
-        heartRateBpm: pendingHeartRate,
-        powerW: pendingPower,
-        cadenceSpm: cadence
-      });
-      pendingHeartRate = "";
-      pendingPower = "";
-    }
-  }
-
-  return splits;
-}
-
-function upsertSplit(map: Map<number, SplitDraft>, index: number, patch: Partial<SplitDraft>) {
-  const current = map.get(index) ?? { ...emptySplit };
-  map.set(index, { ...current, ...patch });
-}
-
-function extractSplitRows(text: string): Map<number, SplitDraft> {
-  const normalized = normalizeSplitText(text);
-  const rowPattern = /(?:^|\s)(\d{1,2})(?=\s+(?:\d{1,2}:\d{2}|\d{2,3}\s*(?:次|bpm|BPM)))/g;
-  const rows = [...normalized.matchAll(rowPattern)].map((match) => ({ index: Number(match[1]), start: match.index ?? 0 }));
-  const splits = new Map<number, SplitDraft>();
-
-  rows.forEach((row, rowPosition) => {
-    const next = rows[rowPosition + 1]?.start ?? normalized.length;
-    const chunk = normalized.slice(row.start, next);
-    const timeMatch = chunk.match(/\b(\d{1,2}:\d{2})\b/);
-    const paceValue = extractPaceValue(chunk, chunk);
-    const heartRate = metricInRange(chunk.match(/\d{2,3}\s*次\s*\/\s*分/)?.[0] ?? "", 60, 220);
-    const power = metricInRange(chunk.match(/\d{2,4}\s*(?:瓦|W|w)/)?.[0] ?? "", 50, 600);
-    const cadence = extractCadenceValue(chunk, chunk);
-    const patch: Partial<SplitDraft> = { distanceKm: "1" };
-
-    if (paceValue) {
-      patch.pace = paceValue;
-    } else if (timeMatch) {
-      patch.pace = timeMatch[1];
-    }
-    if (heartRate) patch.heartRateBpm = heartRate;
-    if (power) patch.powerW = power;
-    if (cadence) patch.cadenceSpm = cadence;
-
-    upsertSplit(splits, row.index, patch);
-  });
-
-  return splits;
-}
-
-function mergeSplitLists(primary: SplitDraft[], secondary: SplitDraft[]): Map<number, SplitDraft> {
-  const splitMap = new Map<number, SplitDraft>();
-  const count = Math.max(primary.length, secondary.length);
-  for (let index = 0; index < count; index += 1) {
-    const first = primary[index] ?? emptySplit;
-    const second = secondary[index] ?? emptySplit;
-    const merged: SplitDraft = {
-      distanceKm: first.distanceKm || second.distanceKm || "1",
-      pace: first.pace || second.pace,
-      heartRateBpm: first.heartRateBpm || second.heartRateBpm,
-      powerW: first.powerW || second.powerW,
-      cadenceSpm: first.cadenceSpm || second.cadenceSpm
-    };
-    splitMap.set(index + 1, merged);
-  }
-  return splitMap;
-}
-
-function extractSplitsFromText(text: string, totalDistanceKm: number): SplitOcrResult {
-  const fullSplitCount = Math.max(0, Math.floor(totalDistanceKm));
-  const lines = splitOcrLines(text);
-  const timePaceHeartSplits = parseTimePaceHeartSplits(lines);
-  const effortSplits = parseEffortSplits(lines);
-  const splitMap =
-    timePaceHeartSplits.length > 0 || effortSplits.length > 0 ? mergeSplitLists(timePaceHeartSplits, effortSplits) : extractSplitRows(text);
-  const detectedIndexes = [...splitMap.keys()].sort((a, b) => a - b);
-  const droppedIndexes = detectedIndexes.filter((index) => fullSplitCount > 0 && index > fullSplitCount);
-  const splits = detectedIndexes
-    .filter((index) => fullSplitCount === 0 || index <= fullSplitCount)
-    .map((index) => splitMap.get(index)!)
-    .filter((split) => split.pace || split.heartRateBpm || split.powerW || split.cadenceSpm);
-
-  return {
-    splits,
-    detectedCount: detectedIndexes.length,
-    fullSplitCount,
-    droppedIndexes,
-    incompleteIndexes: [],
-    missingIndexes: [],
-    ambiguousFields: []
-  };
-}
-
-function extractRunDraftFromText(text: string): Partial<RunDraft> {
-  const normalized = text.replace(/\s+/g, " ");
-  const distanceMatch = normalized.match(/(\d+(?:\.\d+)?)\s*(?:km|KM|公里)/);
-  const durationMatch =
-    normalized.match(/(?:体能训练时间|训练时间|总用时|用时).{0,80}?(\d{1,3}:\d{2}(?::\d{2})?)/) ??
-    normalized.match(/(\d{1,3}:\d{2}(?::\d{2})?)/);
-  const paceSection = sectionAfterLabel(normalized, /(?:平均配速|配速)/, ["平均心率", "平均步频", "平均功率", "环境"]);
-  const heartRateSection = sectionAfterLabel(normalized, /(?:平均心率|心率)/, ["平均步频", "平均功率", "平均配速", "环境"]);
-  const cadenceSection = sectionAfterLabel(normalized, /(?:平均步频|步频)/, ["平均配速", "平均心率", "平均功率", "环境"]);
-  const powerSection = sectionAfterLabel(normalized, /(?:平均功率|功率)/, ["平均配速", "平均步频", "平均心率", "环境"]);
-  const paceValue = extractPaceValue(normalized, paceSection);
-  const result: Partial<RunDraft> = {};
-  if (distanceMatch) result.distanceKm = distanceMatch[1];
-  if (durationMatch) result.duration = normalizeDurationToken(durationMatch[1]);
-  if (paceValue) result.avgPace = paceValue;
-  result.avgHeartRateBpm = metricInRange(heartRateSection, 60, 220) ?? result.avgHeartRateBpm;
-  result.avgCadenceSpm = extractCadenceValue(normalized, cadenceSection) ?? result.avgCadenceSpm;
-  result.avgPowerW = metricInRange(powerSection, 50, 600) ?? result.avgPowerW;
-  return result;
 }
 
 function effortCropRectangle(width: number, height: number) {
@@ -1622,7 +1341,7 @@ function ChartCanvas({
         startX: event.clientX,
         startY: event.clientY,
         direction: "pending",
-        ignore: event.pointerType === "touch" && event.clientX <= 20
+        ignore: event.pointerType === "touch" && event.clientX <= 28
       };
     };
 
@@ -3256,86 +2975,9 @@ function RunnerProfileMenu({
   );
 }
 
-function HeartRateBaselinePanel({ baseline }: { baseline: HeartRateBaseline }) {
-  return (
-    <section className="panel heart-rate-baseline-panel">
-      <div className="panel-heading">
-        <div>
-          <p className="eyebrow">Heart Rate Baseline</p>
-          <h2>公式心率分区</h2>
-        </div>
-        <span className="formula-badge">208 - 0.7 × 年龄</span>
-      </div>
-      <div className="heart-rate-baseline-layout">
-        <div className="estimated-max-heart-rate">
-          <span>估算最大心率</span>
-          <strong>{baseline.effectiveMaxHeartRateBpm ?? "-"}</strong>
-          <small>{baseline.effectiveMaxHeartRateBpm ? "bpm · 根据出生日期自动计算" : "在右上角个人资料中填写出生日期后生成"}</small>
-        </div>
-        <div className="baseline-zones">
-          <div className="zone-header"><strong>当前心率分区</strong><span>最大心率比例</span></div>
-          <div className="zone-strip">
-            {baseline.zones.map((zone) => (
-              <div key={zone.zone} className={`zone-item zone-${zone.zone}`}>
-                <span>Z{zone.zone}</span>
-                <strong>{zone.minBpm}-{zone.maxBpm}</strong>
-              </div>
-            ))}
-            {baseline.zones.length === 0 ? <p className="muted-text">填写出生日期后自动生成心率分区。</p> : null}
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
 function signedPercent(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return "-";
   return `${value > 0 ? "+" : ""}${value.toFixed(1)}%`;
-}
-
-function PredictionBacktestPanel({ backtest }: { backtest: PredictionBacktestResult }) {
-  return (
-    <section className="panel backtest-panel">
-      <div className="panel-heading">
-        <div>
-          <p className="eyebrow">Walk-forward Backtest</p>
-          <h2>历史预测回测</h2>
-        </div>
-      </div>
-      {backtest.status === "ready" ? (
-        <>
-          <div className="backtest-metrics">
-            <div><span>PB/比赛样本</span><strong>{backtest.sampleCount}</strong></div>
-            <div><span>原始 VDOT 误差</span><strong>{backtest.vdotMetrics ? `${backtest.vdotMetrics.meanAbsolutePercentageError.toFixed(1)}%` : "-"}</strong></div>
-            <div><span>智能模型误差</span><strong>{backtest.smartMetrics ? `${backtest.smartMetrics.meanAbsolutePercentageError.toFixed(1)}%` : "-"}</strong></div>
-            <div><span>智能误差改善</span><strong>{signedPercent(backtest.smartImprovementPercent)}</strong></div>
-          </div>
-          <details className="backtest-history" open>
-            <summary><span>全部参与回测的数据</span><strong>{backtest.sampleCount} 条</strong></summary>
-            <div className="backtest-history-list">
-              {[...backtest.entries].reverse().map((entry) => (
-                <article key={entry.runId} className="backtest-history-row">
-                  <header><span>{entry.date}</span><strong>{entry.benchmarkLabel}</strong></header>
-                  <div className="backtest-history-values">
-                    <div><span>实际成绩</span><strong>{formatDuration(entry.actualFinishSec)}</strong></div>
-                    <div><span>智能预测</span><strong>{formatDuration(entry.smartPredictedFinishSec)}</strong></div>
-                    <div><span>VDOT 对照</span><strong>{formatDuration(entry.vdotPredictedFinishSec)}</strong></div>
-                  </div>
-                  <p className="backtest-history-error">{predictionErrorLabel(entry.smartErrorSec, entry.actualFinishSec)}</p>
-                  <p className="backtest-history-inputs">
-                    当时使用 {entry.inputRunCount} 条历史跑步 · {entry.performanceSampleCount} 条表现数据 · {entry.calibrationSampleCount} 条个人校准样本 · 可信度 {entry.smartConfidenceScore}/100
-                  </p>
-                </article>
-              ))}
-            </div>
-          </details>
-        </>
-      ) : (
-        <div className="empty-chart">系统会自动识别标准距离 PB，并将 PB 与比赛记录作为回测目标。每次回测只使用该日期之前的跑步数据。</div>
-      )}
-    </section>
-  );
 }
 
 function VdotPage({ runs }: { runs: RunningRecord[] }) {
@@ -4698,7 +4340,6 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
   });
   const [appliedTargetDateInput, setAppliedTargetDateInput] = useState(targetDateInput);
   const [targetError, setTargetError] = useState("");
-  const [aiRetry,setAiRetry]=useState(0);
   const [targetSaving, setTargetSaving] = useState(false);
   const targetSaveVersion = useRef(0);
   const targetSavePending = useRef(false);
@@ -4953,7 +4594,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
       window.clearTimeout(timer);
       if (version === aiRequestVersion.current) aiRequestVersion.current += 1;
     };
-  }, [aiContext,aiRetry]);
+  }, [aiContext]);
 
   async function requestCurrentAiAnalysis(): Promise<void> {
     const context = currentAiContext.current;
@@ -5123,7 +4764,6 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
     return { totalDistance, bestPace, latestWeight };
   }, [runs, weights]);
 
-  const heartRateBaseline = useMemo(() => buildHeartRateBaseline(runnerProfile, runs), [runnerProfile, runs]);
   const deferredView = useDeferredValue(activeView);
   const predictionBacktest = useMemo(
     () => deferredView === "prediction" ? buildPredictionBacktest(runs, weights, { runnerProfile }) : null,
@@ -5335,6 +4975,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
             failed={Boolean(loadErrors.runs)}
             onAdd={() => {goToRecord("record-history");openPicker();}}
             onHistory={(run)=>{goToRecord("record-history");setReveal({id:run.id,nonce:++nonce.current});}}
+            onRetry={() => void refresh(["runs"])}
           />
           <details className="c1-more"><summary>累计数据与训练趋势</summary>
           <section className="summary-grid" aria-label="累计数据概览">

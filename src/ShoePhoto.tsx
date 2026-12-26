@@ -63,6 +63,12 @@ export function ShoePhoto({src,alt,original,cache,className}:{
   const [broken,setBroken]=useState(false);
   const [fallbackKey,setFallbackKey]=useState<string|null>(null);
   useEffect(()=>{
+    setBroken(false);
+    setLoaded(null);
+    setView(null);
+    setFallbackKey(null);
+  },[src]);
+  useEffect(()=>{
     if(!loaded||original)return;
     let live=true,url="";
     void cache.get(src,loaded).then(blob=>{
