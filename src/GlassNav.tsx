@@ -10,21 +10,32 @@ export function GlassNav({active,onSelect}:{active:Page;onSelect:(page:Page)=>vo
   const nav=useRef<HTMLElement>(null),press=useRef<Press|null>(null),blocked=useRef(false);
   const [hover,setHover]=useState<number|null>(null);
   const optics=useRef<ReturnType<typeof createOptics>>();
+  const pending=useRef<number|null>(null), rollback=useRef(0);
   const index=tabs.findIndex(([p])=>p===active);
+  function clearPosition(){
+    window.clearTimeout(rollback.current);
+    pending.current=null;
+    nav.current?.style.removeProperty("--glass-position");
+    setHover(null);
+  }
   function reset(tap=false){
     press.current=null;
-    nav.current?.style.removeProperty("--glass-position");
+    clearPosition();
     nav.current?.removeAttribute("data-dragging");
     optics.current?.settle(tap);
-    setHover(null);
   }
   function cancel(){if(press.current)blocked.current=true;reset();}
   useEffect(()=>{
     optics.current=createOptics(nav.current!);
-    return ()=>optics.current?.dispose();
+    return ()=>{window.clearTimeout(rollback.current);optics.current?.dispose()};
   },[]);
   // Continuous pointer events may be painted before React commits the new SVG.
-  useLayoutEffect(()=>{if(hover!==null)optics.current?.move()},[hover]);
+  useLayoutEffect(()=>{if(hover!==null&&press.current)optics.current?.move()},[hover]);
+  // Keep the lens at the destination until the matching page actually commits.
+  // Clearing on pointerup would snap the spring back to the previous tab first.
+  useLayoutEffect(()=>{
+    if(pending.current===index&&!press.current)clearPosition();
+  },[index]);
   useEffect(()=>{
     const blur=()=>cancel(), visibility=()=>{if(document.hidden)cancel()};
     const otherFinger=(e:PointerEvent)=>{if(press.current&&e.pointerId!==press.current.id)cancel()};
@@ -35,6 +46,7 @@ export function GlassNav({active,onSelect}:{active:Page;onSelect:(page:Page)=>vo
     if(press.current||!e.isPrimary){cancel();blocked.current=true;return;}
     if(e.button!==0)return;
     blocked.current=false;
+    window.clearTimeout(rollback.current);pending.current=null;
     const buttons=e.currentTarget.querySelectorAll("button");
     const b=buttons[0].getBoundingClientRect(), next=buttons[1].getBoundingClientRect();
     if(!b.width)return;
@@ -66,7 +78,23 @@ export function GlassNav({active,onSelect}:{active:Page;onSelect:(page:Page)=>vo
     const p=press.current;if(!p||p.id!==e.pointerId)return;
     if(!p.drag&&performance.now()-p.at>550)blocked.current=true;
     const next=Math.round(clamp((e.clientX-p.first)/p.step));
-    reset(!p.drag&&!blocked.current);
+    const accepted=p.drag||!blocked.current;
+    if(!accepted){reset();return;}
+    press.current=null;
+    nav.current?.removeAttribute("data-dragging");
+    if(p.drag){
+      nav.current?.style.setProperty("--glass-position",String(next));setHover(next);
+    }
+    const target=p.drag?next:Math.round(clamp((p.x-p.first)/p.step));
+    if(target===index){
+      clearPosition();
+    }else{
+      pending.current=target;
+      // The unsaved-edit guard can decline navigation. Return to the active tab
+      // only when no matching route has committed after a short grace period.
+      rollback.current=window.setTimeout(clearPosition,500);
+    }
+    optics.current?.settle(!p.drag);
     if(p.drag&&next!==index)onSelect(tabs[next][0]);
   }
   return <nav ref={nav} className="view-tabs" aria-label="页面切换" style={{"--glass-tab-index":index} as CSSProperties}

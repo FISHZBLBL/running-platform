@@ -9,7 +9,7 @@ import {TrackHome} from "./TrackHome";
 import {GlassNav} from "./GlassNav";
 import {ChevronLeft,ChevronRight,Plus,Activity,Scale,Eye,EyeOff} from "lucide-react";
 import type * as echarts from "echarts";
-import { Component, Fragment, createContext, startTransition, useContext, useDeferredValue, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
+import { Component, Fragment, createContext, useContext, useDeferredValue, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { buildImportBatch, classifyPage } from "./ocrBatch";
 import { decodeImageForOcr, getOcrWorker, releaseOcrWorkerLater, resetOcrWorker, splitCanvasScale, withOcrTimeout, yieldToMainThread } from "./ocrEngine";
@@ -21,6 +21,7 @@ import {
   type SplitDraft,
   type SplitMetricField
 } from "./ocr";
+import { applyRunLocationEvidence, runLocationLabel } from "@shared/runLocation";
 import { buildPrediction, buildPredictionBacktest } from "@shared/predictions";
 import { buildWeekSummary, calendarDateFromDateTime, findLikelyDuplicate, resolveRunTime, runInputMinute, runLocalDate, runLocalMonth } from "@shared/runDates";
 import { normalizeTailDurationInput } from "@shared/timeInputs";
@@ -67,6 +68,7 @@ type RunDraft = {
   id: string;
   dateTime: string;
   shoeId: string;
+  runLocation: string;
   distanceKm: string;
   duration: string;
   avgPace: string;
@@ -171,6 +173,7 @@ function newRunDraft(): RunDraft {
     id: createLocalId(),
     dateTime: localDateTime(),
     shoeId: "",
+    runLocation: "",
     distanceKm: "",
     duration: "",
     avgPace: "",
@@ -194,6 +197,7 @@ function draftFromRun(run: RunningRecord): RunDraft {
     id: run.id,
     dateTime: runInputMinute(run.dateTime),
     shoeId: run.shoeId ?? "",
+    runLocation: run.runLocation ?? "",
     distanceKm: String(run.distanceKm),
     duration: formatDuration(run.durationSec),
     avgPace: formatPace(run.avgPaceSecPerKm),
@@ -2296,7 +2300,7 @@ function FlashTrainingPlanContent({ recommendations, warnings }: { recommendatio
   return (
     <section className="pro-training-plan flash-training-plan" aria-label="下一步训练计划">
       <div className="pro-training-plan-heading">
-        <div><span>下一步训练计划</span><small>Flash 基础版 · 生成 Pro 后会替换为按周计划</small></div>
+        <div><span>下一步训练计划</span></div>
         <i>基础版</i>
       </div>
       <div className="coach-recommendations">
@@ -2339,7 +2343,7 @@ function DeepPromptEditor({
         placeholder="例如：重点关注半程马拉松耐力，训练建议以每周跑 4 次为前提，表达直接一些。"
       />
       <div className="deep-prompt-meta">
-        <span>{value.length}/1000 · 影响智能建议重点，不能绕过安全规则</span>
+        <span>{value.length}/1000</span>
         <button type="button" className="ghost-button small-button" disabled={!dirty || saving} onClick={() => void onSave().catch(() => undefined)}>
           {saving ? "保存并分析中..." : dirty ? "保存并重新分析" : "已保存"}
         </button>
@@ -2547,11 +2551,11 @@ function PredictionPanel({
           ) : null}
         </div>
         {!deepseekConfigured ? (
-          <p className="ai-empty-state">在右上角个人资料中配置 DeepSeek API Key 后启用。现有算法预测仍可正常使用。</p>
+          <p className="ai-empty-state">在个人资料中设置 DeepSeek API Key 即可使用。</p>
         ) : aiLoading ? (
           <p className="ai-loading-state"><i />正在恢复已保存的分析或检查最新数据...</p>
         ) : aiError ? (
-          <div className="coach-warning-list ai-error-state"><p>智能分析暂不可用。原算法预测仍可查看。</p><p>{aiError}</p><button type="button" className="ghost-button" onClick={onRetryAi}>重试智能分析</button> <button type="button" className="ghost-button" onClick={()=>document.querySelector<HTMLButtonElement>(".profile-menu-trigger")?.click()}>检查设置</button></div>
+          <div className="coach-warning-list ai-error-state"><p>智能分析暂不可用。</p><p>{aiError}</p><button type="button" className="ghost-button" onClick={onRetryAi}>重试智能分析</button> <button type="button" className="ghost-button" onClick={()=>document.querySelector<HTMLButtonElement>(".profile-menu-trigger")?.click()}>检查设置</button></div>
         ) : deepLoading ? (
           <div className="deep-progress-card" role="status" aria-label={`${deepPhaseLabels[deepPhaseIndex]}，已等待 ${deepElapsedSeconds} 秒`}>
             <div className="deep-progress-orbit"><i /><span>AI</span></div>
@@ -2581,7 +2585,7 @@ function PredictionPanel({
                 <button type="button" className="ghost-button small-button" onClick={() => onRequestDeepAnalysis()}>重新尝试</button>
               </div>
             ) : null}
-            {proCacheStatus === "outdated" ? <p className="ai-boundary-note">历史 Pro 缓存不包含新版逐周训练计划，已切换至 Flash；需要时可手动生成新版 Pro。</p> : null}
+            {proCacheStatus === "outdated" ? <p className="ai-boundary-note">暂无本次目标的逐周训练计划。</p> : null}
             {proCacheStatus === "target-date-required" ? <p className="ai-boundary-note">请先在上方选择“目标距离 + 达成日期”并点击“保存目标”；Pro 才会生成按周训练计划。</p> : null}
             {proCacheStatus === "target-date-passed" ? <p className="ai-boundary-note">目标比赛日期已过，请先修改为未来日期后再生成 Pro 训练计划。</p> : null}
             <FlashAnalysisContent analysis={aiAnalysis} />
@@ -2597,14 +2601,14 @@ function PredictionPanel({
             />
             {proCacheStatus !== "target-date-passed" && proCacheStatus !== "target-date-required" ? (
               <div className="deep-analysis-action">
-                <div><span>Pro 会替代当前主分析，并在本地动态区间内给出最终预测调整。</span></div>
+
                 <button type="button" className="ghost-button" onClick={() => onRequestDeepAnalysis()}>生成深度分析</button>
               </div>
             ) : null}
           </>
         ) : (
           <div className="ai-generate-cta">
-            <p className="ai-empty-state">已按需暂停自动调用。点击按钮才会使用 DeepSeek 额度生成 {prediction.targetDistanceKm.toFixed(1)} km 的智能分析。</p>
+            <p className="ai-empty-state">本次分析使用 DeepSeek 额度。</p>
             <button type="button" className="ghost-button" onClick={onRetryAi}>生成智能分析</button>
           </div>
         )}
@@ -3178,6 +3182,7 @@ function RunForm({
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const editedDate = useRef(false);
+  const locationLocked = useRef(editingRun?.runLocation !== undefined);
   const clearIssue = (path: string) => setImportConflicts((prev) => prev.filter(item => item.path !== path));
   const isNarrow = useNarrowViewport();
   const [mobileSections, setMobileSections] = useState({ performance: true, environment: false, notes: false });
@@ -3188,6 +3193,7 @@ function RunForm({
     setRecognizedText("");
     recognitionSession.invalidate();
     editedDate.current = false;
+    locationLocked.current = editingRun?.runLocation !== undefined;
     setImportBusy(false); setImportPages([]); setImportReport(null); setImportConflicts([]); setProgress(""); setMessage("");
     setMobileSections({
       performance: true,
@@ -3206,6 +3212,7 @@ function RunForm({
   useEffect(()=>{guard.current={dirty:!!files.length||JSON.stringify(draft)!==JSON.stringify(baseline.current),saving:busy};},[draft,files,busy,guard]);
 
   function setField<K extends keyof RunDraft>(key: K, value: RunDraft[K]) {
+    if (key === "runLocation") locationLocked.current = true;
     if (key === "dateTime") editedDate.current = true;
     clearIssue(String(key));
     setDraft((current) => ({ ...current, [key]: value }));
@@ -3376,6 +3383,7 @@ function RunForm({
         effortScore: draft.effortScore ? parseNumber(draft.effortScore) : null,
         effortSource: draft.effortScore ? (editingRun?.effortSource ?? "apple-watch") : null,
         performanceType: draft.performanceType || null,
+        ...(draft.runLocation === "indoor" || draft.runLocation === "outdoor" ? { runLocation: draft.runLocation } : locationLocked.current ? { runLocation: null } : {}),
         elevationGainM: draft.elevationGainM ? parseNumber(draft.elevationGainM) : null,
         weather: {
           temperatureC: draft.temperatureC ? parseNumber(draft.temperatureC) : null,
@@ -3410,10 +3418,10 @@ function RunForm({
   function applyRecognition(pages: ScreenshotPage[]) {
     const current = draftRef.current;
     const result = buildImportBatch(pages, current.distanceKm);
-    const issues = result.conflicts.map(i => ({ ...i, choices: [...i.choices] }));
+    const issues = result.conflicts.filter(i => !(locationLocked.current && i.path === "runLocation")).map(i => ({ ...i, choices: [...i.choices] }));
     // A populated draft is not disposable. Manual entries and stored records always participate in review.
     const out: RunDraft = { ...current, splits: current.splits.map(s=>({...s})) };
-    const labels:Record<string,string> = {dateTime:"开始时间",distanceKm:"距离",duration:"用时",avgPace:"平均配速",
+    const labels:Record<string,string> = {dateTime:"开始时间",distanceKm:"距离",duration:"用时",avgPace:"平均配速",runLocation:"跑步类型",
       avgPowerW:"平均功率",avgCadenceSpm:"平均步频",avgHeartRateBpm:"平均心率",elevationGainM:"爬升",
       effortScore:"耗能评分",temperatureC:"气温",humidityPct:"湿度",aqi:"空气质量",pace:"配速",heartRateBpm:"心率",powerW:"功率",cadenceSpm:"步频"};
     const assign = (path:string, old:string, incoming:string) => {
@@ -3428,6 +3436,14 @@ function RunForm({
     };
     if (!result.blocked) {
       for (const [key,value] of Object.entries(result.patch)) {
+        if (key === "runLocation") {
+          if (!locationLocked.current && out.runLocation && value && out.runLocation !== value) {
+            assign(key, out.runLocation, value);
+          } else {
+            out.runLocation = applyRunLocationEvidence(out.runLocation, value, locationLocked.current);
+          }
+          continue;
+        }
         const k=key as keyof typeof result.patch;
         out[k] = assign(key, k==="dateTime" && !editingRun && !editedDate.current ? "" : out[k],value ?? "");
       }
@@ -3525,16 +3541,16 @@ function RunForm({
           {importBusy && <button type="button" className="ghost-button" onClick={()=>{void importScreenshots([]);setMessage("已取消本批识别，表单原有内容已保留。");}}>取消本批识别</button>}
           {importReport && <div className="screenshot-report" role="status">
             <strong>{importReport.blocked ? "先核对是否同一次跑步" : importReport.needsDistance ? "还需要本次总距离" :
-              importConflicts.length ? `有 ${importConflicts.length} 个数字需要确认` :
+              importConflicts.length ? `有 ${importConflicts.length} 项需要确认` :
               Object.keys(importReport.patch).length || importReport.splits.length ? "已填入表单，核对后再保存" : "未识别到可填写的数据"}</strong>
             {importReport.notes.map((n,i)=><p key={i}>{n}</p>)}
             {importReport.needsDistance && <p>在下方填写总距离，再点“重新核对”。无需再次识图。</p>}
           </div>}
           {!importReport?.blocked && importConflicts.length>0 && <div className="screenshot-conflicts" role="group" aria-label="待确认的识别结果">
-            <p>请选正确的数字，或在表单中手动修改。</p>
+            <p>请选择识别结果，或在表单中修改。</p>
             {importConflicts.map(issue=><div key={issue.path}>
               <strong>{issue.label}</strong>
-              {issue.choices.map((c,i)=><button type="button" key={i} onClick={()=>chooseCandidate(issue.path,c.value)}>{c.value} <small>{c.source}</small></button>)}
+              {issue.choices.map((c,i)=><button type="button" key={i} onClick={()=>chooseCandidate(issue.path,c.value)}>{issue.path === "runLocation" ? runLocationLabel(c.value) : c.value} <small>{c.source}</small></button>)}
             </div>)}
           </div>}
           {!!filePreviews.length && <details className="screenshot-details"><summary>
@@ -3554,6 +3570,14 @@ function RunForm({
         <label className="wide">
           日期时间
           <input type="datetime-local" required value={draft.dateTime} onChange={(event) => setField("dateTime", event.target.value)} />
+        </label>
+        <label className="wide">
+          跑步类型
+          <select value={draft.runLocation} onChange={event => setField("runLocation", event.target.value)}>
+            <option value="">未指定</option>
+            <option value="indoor">室内跑步</option>
+            <option value="outdoor">{runLocationLabel("outdoor")}</option>
+          </select>
         </label>
         <label className="wide">
           本次跑鞋
@@ -4126,7 +4150,7 @@ function WeeklyHistory({selectedRun,onSelectRun,runs,weights,onRun,onWeight,onDe
  <nav className="c1-segments" aria-label="记录类型">{([["all","全部"],["run","跑步"],["weight","体重"]] as const).map(([k,label])=><button type="button" key={k} aria-pressed={filter===k} onClick={()=>setFilter(k)}>{label}</button>)}</nav>
  <div className="c1-period c1-record-period"><button type="button" aria-label="上一周" onClick={()=>move(-1)}><ChevronLeft/></button><button type="button" className="c1-date" onClick={()=>setDay(null)} aria-label="查看整周">{short(start)} – {short(end)}</button><button type="button" aria-label="下一周" onClick={()=>move(1)} disabled={!offset}><ChevronRight/></button></div>
  <div className="c1-weekstrip" aria-label="筛选日期">{week.days.map((d,i)=><button type="button" key={d.date} className={d.date===today?"today":""} aria-pressed={d.date===day} onClick={()=>setDay(prev=>prev===d.date?null:d.date)}><span>周{"一二三四五六日"[i]}</span><b>{Number(d.date.slice(-2))}</b><span className="c1-day-dots" aria-hidden="true">{filter!=="weight"&&runDateSet.has(d.date)&&<i className="run-dot"/>}{filter!=="run"&&weightDateSet.has(d.date)&&<i className="weight-dot"/>}</span></button>)}</div>
- <div className="c1-week-records">{dates.map(d=>{const rr=filter==="weight"?[]:runs.filter(r=>runLocalDate(r)===d);const ww=filter==="run"?[]:weights.filter(w=>w.date===d);return rr.length+ww.length===0?null:<section key={d}><h3>{short(d)} <small>周{"一二三四五六日"[week.days.findIndex(x=>x.date===d)]}</small></h3>{rr.map(r=><Fragment key={r.id}><button type="button" className="c1-record-row run" id={"record-row-"+r.id} key={r.id} onClick={()=>onSelectRun(selectedRun===r.id?null:r.id)} aria-expanded={selectedRun===r.id}><Activity size={29}/><span><b>跑步</b><small>{r.distanceKm.toFixed(1)} km · {formatDuration(r.durationSec)} · {formatPace(r.avgPaceSecPerKm)}/km</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedRun===r.id && <div className="fitness-record-detail"><span>平均心率 <b>{r.avgHeartRateBpm} bpm</b></span><span>平均步频 <b>{r.avgCadenceSpm} spm</b></span><span>平均功率 <b>{r.avgPowerW} W</b></span><span>气温 <b>{r.weather?.temperatureC??"—"} °C</b></span><div className="fitness-record-detail-actions"><button className="ghost-button" type="button" onClick={()=>onRun(r)}>编辑记录</button><button className="ghost-button danger-button" type="button" disabled={deleting} onClick={()=>onDeleteRun(r)}>删除记录</button></div></div>}</Fragment>)}{ww.map(w=><Fragment key={w.date}><button type="button" className="c1-record-row weight" key={w.date} onClick={()=>setSelectedWeight(selectedWeight===w.date?null:w.date)} aria-expanded={selectedWeight===w.date}><Scale size={28}/><span><b>体重</b><small>{w.weightKg.toFixed(1)} kg</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedWeight===w.date&&<div className="fitness-record-detail"><div className="fitness-record-detail-actions"><button type="button" className="ghost-button" onClick={()=>onWeight(w)}>编辑体重</button><button type="button" className="ghost-button danger-button" disabled={deleting} onClick={()=>onDeleteWeight(w)}>删除体重</button></div></div>}</Fragment>)}</section>})}{!count&&<p className="c1-empty">所选日期没有记录</p>}</div>
+ <div className="c1-week-records">{dates.map(d=>{const rr=filter==="weight"?[]:runs.filter(r=>runLocalDate(r)===d);const ww=filter==="run"?[]:weights.filter(w=>w.date===d);return rr.length+ww.length===0?null:<section key={d}><h3>{short(d)} <small>周{"一二三四五六日"[week.days.findIndex(x=>x.date===d)]}</small></h3>{rr.map(r=><Fragment key={r.id}><button type="button" className="c1-record-row run" id={"record-row-"+r.id} key={r.id} onClick={()=>onSelectRun(selectedRun===r.id?null:r.id)} aria-expanded={selectedRun===r.id}><Activity size={29}/><span><b>{r.runLocation ? runLocationLabel(r.runLocation) : "跑步"}</b><small>{r.distanceKm.toFixed(1)} km · {formatDuration(r.durationSec)} · {formatPace(r.avgPaceSecPerKm)}/km</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedRun===r.id && <div className="fitness-record-detail"><span>平均心率 <b>{r.avgHeartRateBpm} bpm</b></span><span>平均步频 <b>{r.avgCadenceSpm} spm</b></span><span>平均功率 <b>{r.avgPowerW} W</b></span><span>气温 <b>{r.weather?.temperatureC??"—"} °C</b></span><div className="fitness-record-detail-actions"><button className="ghost-button" type="button" onClick={()=>onRun(r)}>编辑记录</button><button className="ghost-button danger-button" type="button" disabled={deleting} onClick={()=>onDeleteRun(r)}>删除记录</button></div></div>}</Fragment>)}{ww.map(w=><Fragment key={w.date}><button type="button" className="c1-record-row weight" key={w.date} onClick={()=>setSelectedWeight(selectedWeight===w.date?null:w.date)} aria-expanded={selectedWeight===w.date}><Scale size={28}/><span><b>体重</b><small>{w.weightKg.toFixed(1)} kg</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedWeight===w.date&&<div className="fitness-record-detail"><div className="fitness-record-detail-actions"><button type="button" className="ghost-button" onClick={()=>onWeight(w)}>编辑体重</button><button type="button" className="ghost-button danger-button" disabled={deleting} onClick={()=>onDeleteWeight(w)}>删除体重</button></div></div>}</Fragment>)}</section>})}{!count&&<p className="c1-empty">所选日期没有记录</p>}</div>
  </section>
 }
 
@@ -4215,7 +4239,7 @@ function HistoryManager({
                           <div className="history-item" key={run.id}>
                             <div className="history-item-main">
                               <div className="history-title-row">
-                                <strong>{runLocalDate(run)}</strong>
+                                <strong>{runLocalDate(run)}{run.runLocation ? ` · ${runLocationLabel(run.runLocation)}` : ""}</strong>
                                 <span className="history-badges">
                                   <HistoryDataBadge
                                     present={hasSplits}
@@ -4398,6 +4422,12 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
   const [historySelected,setHistorySelected]=useState<string|null>(null);
   const [recordFocus, setRecordFocus] = useState<{ id: RecordPane; screenshot: boolean } | null>(null);
 
+  const scrollOnTabCommit = useRef(false);
+  useLayoutEffect(() => {
+    if (!scrollOnTabCommit.current) return;
+    scrollOnTabCommit.current = false;
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, [activeView]);
   function switchView(view: AppView) {
     if(view==="records"&&activeView==="records"){if(recordPane!=="record-history")leave(returnToHistory);return;}
     leave(()=>{setPicker(false);
@@ -4407,8 +4437,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
       setEditingRun(null);setEditingWeight(null);
     }
     setRecordFocus(null);
-    startTransition(() => setActiveView(view));
-    requestAnimationFrame(() => window.scrollTo({ top: 0 }));
+    if (activeView !== view) { scrollOnTabCommit.current = true; setActiveView(view); }
     });
   }
 
@@ -5024,7 +5053,7 @@ function Dashboard({ user, onLogout }: { user: PublicUser; onLogout: () => void 
           <section className="panel prediction-control-panel">
             <div className="panel-heading">
               <div>
-                <p className="eyebrow">Prediction Workspace</p>
+
                 <h2>预测建议</h2>
               </div>
             </div>

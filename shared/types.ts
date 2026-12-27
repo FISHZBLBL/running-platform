@@ -17,6 +17,8 @@ export type RunSplit = {
   cadenceSpm: number;
 };
 
+export type RunLocation = "indoor" | "outdoor";
+
 export type RunningRecord = {
   id: string;
   dateTime: string;
@@ -31,6 +33,7 @@ export type RunningRecord = {
   effortScore?: number | null;
   effortSource?: "apple-watch" | "manual" | null;
   performanceType?: "race" | "time-trial" | null;
+  runLocation?: RunLocation | null;
   elevationGainM?: number | null;
   weather: Weather;
   notes: string;

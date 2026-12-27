@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/api";
+import { validateRunPayload } from "../shared/validation";
 import type { RunnerProfile, WeightRecord } from "../shared/types";
 
 const stateKey = "running-platform-local-preview";
@@ -31,6 +32,21 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("local preview mutation semantics", () => {
+  it("persists OCR and manually edited run location without assigning a type to legacy records", async () => {
+    seed();
+    const legacy = validateRunPayload({ id: "legacy-run", dateTime: "2026-10-01T09:30", distanceKm: 8, durationSec: 2800, avgPowerW: 0, avgCadenceSpm: 170, avgHeartRateBpm: 145 });
+    await api.createRun(legacy);
+    expect((await api.listRuns()).runs[0]).not.toHaveProperty("runLocation");
+    await api.updateRun({ ...legacy, runLocation: "indoor" });
+    expect((await api.listRuns()).runs[0].runLocation).toBe("indoor");
+    await api.updateRun({ ...legacy, runLocation: "outdoor" });
+    expect((await api.listRuns()).runs[0].runLocation).toBe("outdoor");
+    await api.updateRun(legacy);
+    expect((await api.listRuns()).runs[0].runLocation).toBe("outdoor");
+    await api.updateRun({ ...legacy, runLocation: null });
+    expect((await api.listRuns()).runs[0].runLocation).toBeNull();
+  });
+
   it("updates only the prediction target without erasing personal fields", async () => {
     seed();
     const target = { mode: "date-finish" as const, targetDistanceKm: 10, targetFinishSec: null, targetDate: "2027-01-01" };

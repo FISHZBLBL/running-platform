@@ -191,8 +191,7 @@ export function createOptics(nav: HTMLElement) {
     window.clearTimeout(tapTimer);
     tapTimer = contact = 0;
     frame = release = 0;
-    selected = -1;
-    source = undefined;
+    // Retain the source ink/geometry for the next interaction at this size.
     nav.removeAttribute("data-refracting");
     nav.removeAttribute("data-pressed");
     nav.style.removeProperty("--nav-offset");
@@ -264,6 +263,21 @@ export function createOptics(nav: HTMLElement) {
     release = performance.now();
     schedule();
   }
+  // The first press used to construct the entire optical field, image map and
+  // backing canvases on the same frame as navigation. Prepare once during idle;
+  // resize changes still rebuild during draw, with no cached invalid geometry.
+  let idle = 0, timer = 0;
+  const warm = () => {
+    idle = timer = 0;
+    if (geometry || contact || disabled || prefs.matches || document.hidden) return;
+    try {
+      const bounds = nav.getBoundingClientRect();
+      const lens = getComputedStyle(nav, "::before");
+      if (bounds.width > 0 && bounds.height > 0 && parseFloat(lens.width) > 0) geometry = prepare(bounds,lens);
+    } catch { /* draw() handles missing canvas or unsupported rendering */ }
+  };
+  if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(warm,{timeout:1000});
+  else timer = window.setTimeout(warm,160);
   prefs.addEventListener?.("change", clear);
   canvas.addEventListener("contextlost", disable);
   return {
@@ -275,6 +289,8 @@ export function createOptics(nav: HTMLElement) {
     },
     settle,
     dispose() {
+      if(idle)window.cancelIdleCallback?.(idle);
+      window.clearTimeout(timer);
       prefs.removeEventListener?.("change", clear);
       canvas.removeEventListener("contextlost", disable);
       clear();

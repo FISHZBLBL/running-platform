@@ -67,6 +67,8 @@ describe("buildPrediction", () => {
     const prediction = buildPrediction(runs, [], 15);
     expect(prediction.distanceProjectionBasis).toBe("long-run-progression");
     expect(prediction.predictedDistanceDate).toBe("2026-06-22");
+    expect(prediction.warnings.join(" ")).not.toMatch(/医疗建议|不是比赛达标概率|按当前能力投影/);
+    expect(buildPrediction(runs, [], 15, {targetDate: "2026-06-01"}).warnings.some(x => x.includes("目标日期早于"))).toBe(true);
   });
 
   it("supports finish-time and target-date goal modes", () => {

@@ -150,6 +150,10 @@ export function validateRunPayload(input: unknown, existing?: RunningRecord, use
   if (performanceTypeValue && performanceTypeValue !== "race" && performanceTypeValue !== "time-trial") {
     throw new ValidationError("performanceType is not supported.");
   }
+  const rawRunLocation = provided("runLocation") ? payload.runLocation : existing?.runLocation;
+  if (rawRunLocation != null && rawRunLocation !== "indoor" && rawRunLocation !== "outdoor") {
+    throw new ValidationError("runLocation is not supported.");
+  }
   const dateTime = validateDateTime(payload.dateTime);
   const requestedLocalDate = provided("localDate") ? payload.localDate : existing?.localDate;
   const localDate = requestedLocalDate ? validateDate(requestedLocalDate, "localDate") : calendarDateFromDateTime(dateTime);
@@ -175,6 +179,7 @@ export function validateRunPayload(input: unknown, existing?: RunningRecord, use
     effortScore: effortScoreValue === null ? null : Math.round(effortScoreValue),
     effortSource: effortScoreValue === null ? null : ((effortSourceValue as RunningRecord["effortSource"]) ?? "apple-watch"),
     performanceType: (performanceTypeValue as RunningRecord["performanceType"]) ?? null,
+    ...(rawRunLocation !== undefined ? { runLocation: rawRunLocation } : {}),
     elevationGainM: nullableNumber(provided("elevationGainM") ? payload.elevationGainM : existing?.elevationGainM, "elevationGainM", 0),
     weather: validateWeather(payload.weather),
     notes: optionalText(payload.notes, "notes"),

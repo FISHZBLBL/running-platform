@@ -14,10 +14,13 @@ export function stadiumPoint(progress:number,r=118){
 }
 // The runner travels in metres (so a bend is no faster than a straight).
 // A cubic ease-out sweeps 58% of the distance in Q1, then 30%, 11%, 2%.
-// Short updates take less time than the full two-lap replay.
+// Scale the sweep with actual distance. Typical weekly runs show every lap, with a long but bounded animation.
+export function trackDuration(distance:number){
+ return Math.min(10000,600+1200*Math.sqrt(Math.max(0,distance)/800));
+}
 export function trackMotion(start:number,target:number,elapsedMs:number){
  const distance=target-start;
- const duration=600+1200*Math.sqrt(Math.min(1,Math.max(0,distance)/800));
+ const duration=trackDuration(distance);
  if(distance<=0||elapsedMs>=duration)return {position:target,done:true};
  const t=Math.max(0,elapsedMs)/duration;
  return {position:start+distance*(1-(1-t)**3),done:false};

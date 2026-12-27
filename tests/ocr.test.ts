@@ -29,7 +29,7 @@ describe("Apple Watch overview OCR parsing", () => {
       平均配速 平均心率 5'53"/公里 163次/分
       耗能 7 很吃力 单段`;
     expect(extractRunDraftFromText(text, new Date(2024, 2, 3))).toMatchObject({
-      dateTime: "2024-02-29T18:42", distanceKm: "4.03", duration: "0:23:42",
+      dateTime: "2024-02-29T18:42", runLocation: "outdoor", distanceKm: "4.03", duration: "0:23:42",
       avgPowerW: "218", avgCadenceSpm: "174", avgPace: "5:53", avgHeartRateBpm: "163", effortScore: "7"
     });
   });
@@ -48,7 +48,7 @@ describe("Apple Watch overview OCR parsing", () => {
       平均配速 平均心率 5'53"/ NB 1638次/分
       耗能 + 7 很吃力`;
     expect(extractRunDraftFromText(text, new Date(2024, 2, 3))).toEqual({
-      dateTime: "2024-02-29T18:42", distanceKm: "4.03", duration: "0:23:42",
+      dateTime: "2024-02-29T18:42", runLocation: "outdoor", distanceKm: "4.03", duration: "0:23:42",
       avgPowerW: "218", avgCadenceSpm: "174", avgPace: "5:53", avgHeartRateBpm: "163", effortScore: "7"
     });
   });
@@ -75,6 +75,7 @@ describe("Apple Watch overview OCR parsing", () => {
 
     expect(result).toEqual({
       dateTime: "2026-07-15T07:38",
+      runLocation: "outdoor",
       distanceKm: "3.13",
       duration: "0:22:32",
       avgPace: "7:12",
@@ -149,6 +150,7 @@ describe("Apple Watch overview OCR parsing", () => {
 
     expect(extractRunDraftFromText(text, referenceDate)).toEqual({
       dateTime: "2026-07-16T22:07",
+      runLocation: "outdoor",
       distanceKm: "5.01",
       duration: "0:30:53",
       avgPace: "6:09",

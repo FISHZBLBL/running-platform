@@ -322,22 +322,18 @@ export function buildPrediction(
   }
   const warnings: string[] = [];
   if (achievedTargetDate) {
-    warnings.push(`已经在 ${achievedTargetDate} 完成过 ${targetDistanceKm.toFixed(2)} km，距离目标不需要再预测到未来。`);
+    warnings.push(`已经在 ${achievedTargetDate} 完成过 ${targetDistanceKm.toFixed(2)} km。`);
   } else if (!predictedDistanceDate) {
-    warnings.push("当前单次距离趋势不足以推算达成日期，建议增加更多长距离记录后再判断。");
-  } else if (distanceProjectionBasis === "long-run-progression") {
-    warnings.push("距离日期按历史最长距离和保守长跑递增估算，不代表比赛日能力或医疗建议。");
+    warnings.push("长距离记录不足，暂不能预测达成日期。");
   }
   if (targetDate && targetDate < latestRunDate) {
-    warnings.push("目标日期早于最近一次跑步记录。为避免把后来的训练用于预测过去，该日期不显示预测用时。");
+    warnings.push("目标日期早于最近一次跑步记录，请调整日期。");
   }
-  if (predictedFinishSecAtTargetDate != null) warnings.push("指定日期用时按当前能力投影，并未预测此后训练进步。");
-  if (smartPrediction) warnings.push("用时范围是模型参考范围，可信度表示训练证据充分程度，不是比赛达标概率。");
   if (targetFinishSec && !predictedGoalFinishDate) {
-    warnings.push("当前 VDOT 跑力范围或距离基础不足以支持目标用时，建议增加相近距离 PB 或降低目标用时。");
+    warnings.push("现有成绩不足以支撑目标用时，可补充相近距离的成绩。");
   }
   if (vdotPredictedFinishRangeSec && targetDistanceKm > longestDistanceKm * 1.5) {
-    warnings.push("目标距离明显长于当前最长跑，VDOT 只能说明速度能力，长距离完赛还需要单次距离和周跑量支撑。");
+    warnings.push("尚无接近目标距离的跑步记录。");
   }
 
   return {

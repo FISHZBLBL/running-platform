@@ -1,3 +1,5 @@
+import { extractRunLocationEvidence } from "../shared/runLocation";
+
 export type SplitDraft = {
   kind?: "tail";
   duration?: string;
@@ -31,6 +33,7 @@ export type SplitOcrResult = {
 
 export type RunOcrPatch = Partial<{
   dateTime: string;
+  runLocation: string;
   distanceKm: string;
   duration: string;
   avgPace: string;
@@ -652,6 +655,8 @@ export function extractRunDraftFromText(text: string, referenceDate = new Date()
   const pairedCadence = pairedPowerCadence ? metricInRange(pairedPowerCadence[2], 120, 230) : null;
   const paceValue = extractPaceValue(normalized, paceSection);
   const result: RunOcrPatch = extractWeather(text);
+  const locations = extractRunLocationEvidence(text);
+  if (locations.length === 1) result.runLocation = locations[0];
   const dateTime = localDateTimeFromText(normalized, referenceDate);
   if (dateTime) result.dateTime = dateTime;
   if (distanceMatch) result.distanceKm = distanceMatch[1];

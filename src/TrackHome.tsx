@@ -15,14 +15,14 @@ const segmentKeys=["abcdef","bc","abdeg","abcdg","bcfg","acdfg","acdefg","abc","
 function Display({text}:{text:string}) {
  let offset=0; const content=text.split('').map((c,i)=>{const x=offset;offset+=c==='.'?3.5:12;
  return <g key={i} transform={'translate('+x+' 0)'}>{c==='.'?<circle cx="1.5" cy="15.4" r=".7" fill="white"/>:segments.map((d,k)=>segmentKeys[Number(c)].includes('abcdefg'[k])?<path key={k} d={d} stroke="white" strokeWidth="1.9" strokeLinecap="round" fill="none"/>:null)}</g>});
- return <svg aria-hidden="true" className="c1-led" viewBox={'0 0 '+offset+' 17'}><defs><pattern id="c1-led-dot" width="1.18" height="1.18" patternUnits="userSpaceOnUse"><circle cx=".59" cy=".59" r=".48" fill="white"/></pattern><mask id="c1-led-mask">{content}</mask></defs><rect width={offset} height="17" fill="url(#c1-led-dot)" mask="url(#c1-led-mask)"/></svg>;
+ return <svg aria-hidden="true" className="c1-led" data-lap-display={text} viewBox={'0 0 '+offset+' 17'}><defs><pattern id="c1-led-dot" width="1.18" height="1.18" patternUnits="userSpaceOnUse"><circle cx=".59" cy=".59" r=".48" fill="white"/></pattern><mask id="c1-led-mask">{content}</mask></defs><rect width={offset} height="17" fill="url(#c1-led-dot)" mask="url(#c1-led-mask)"/></svg>;
 }
-const memory=new Map<string,number>();
+
 function Track({distance,identity,status}:{distance:number;identity:string;status:string}) {
  const total=meters(distance);
- const [display,setDisplay]=useState<{lap:number;ended:boolean}>(()=>({lap:Math.floor(total/400),ended:true}));
- const [replay,setReplay]=useState(0),last=useRef(0);
- const lightRef=useRef<SVGCircleElement>(null),coreRef=useRef<SVGCircleElement>(null),posRef=useRef(total);
+ const [display,setDisplay]=useState<{lap:number;ended:boolean}>(()=>({lap:0,ended:false}));
+ const [replay,setReplay]=useState(0);
+ const lightRef=useRef<SVGCircleElement>(null),coreRef=useRef<SVGCircleElement>(null),posRef=useRef(0);
  const setMarker=(position:number)=>{
    posRef.current=position;
    const [cx,cy]=stadiumPoint(position/400,112);
@@ -33,11 +33,11 @@ function Track({distance,identity,status}:{distance:number;identity:string;statu
  // Synchronize a week change before paint so the previous week's position never flashes.
  useLayoutEffect(()=>{
    if(status){setMarker(0);setDisplay({lap:0,ended:true});return;}
-   const manual=replay!==last.current;last.current=replay;
-   const prev=memory.get(identity),reduce=window.matchMedia('(prefers-reduced-motion: reduce)');
-   const start=manual||prev===undefined?Math.max(0,total-800):Math.min(total,Math.max(prev,total-800));
+
+   const reduce=window.matchMedia('(prefers-reduced-motion: reduce)');
+   const start=0;
    let raf=0,stopped=false,epoch:number|undefined,lastLap=-1;
-   const finish=()=>{stopped=true;cancelAnimationFrame(raf);setMarker(total);setDisplay({lap:Math.floor(total/400),ended:true});memory.set(identity,total)};
+   const finish=()=>{stopped=true;cancelAnimationFrame(raf);setMarker(total);setDisplay({lap:Math.floor(total/400),ended:true})};
    if(reduce.matches||document.hidden||start===total){finish();return;}
    const tick=(now:number)=>{
      if(stopped)return;
@@ -58,7 +58,7 @@ function Track({distance,identity,status}:{distance:number;identity:string;statu
    return ()=>{stopped=true;cancelAnimationFrame(raf);reduce.removeEventListener('change',preference);document.removeEventListener('visibilitychange',visibility)};
  },[total,identity,replay,status]);
  const [px,py]=stadiumPoint((display.ended?total:posRef.current)/400,112);
- return <button type="button" className={"c1-track"+(distance>=100?" c1-track--wide-value":"")} onClick={()=>setReplay(s=>s+1)} disabled={!!status||total===0} aria-label={status||('跑量 '+distance.toFixed(1)+' 公里，折合 '+lapLabel(total)+' 圈。点击重播所选周的末段里程。')}><svg className="c1-stadium" aria-hidden="true" viewBox="-188 -235 376 470"><defs><radialGradient id="c1-light"><stop stopColor="#fff"/><stop offset=".17" stopColor="#edff98"/><stop offset=".35" stopColor="#b5f51d" stopOpacity=".7"/><stop offset="1" stopColor="#b5f51d" stopOpacity="0"/></radialGradient><pattern id="c1-flag" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="8" height="8" fill="#292a29"/><path fill="#f6f6f6" d="M0 0h4v4H0zM4 4h4v4H4z"/></pattern></defs><g transform="rotate(15)"><StaticStadium/><circle ref={lightRef} cx={px} cy={py} r="18" fill="url(#c1-light)"/><circle ref={coreRef} cx={px} cy={py} r="4" fill="#fff"/></g></svg><span className="c1-track-label" aria-hidden="true">{status?<strong>{status}</strong>:<><Display text={display.ended?lapLabel(total):String(display.lap)}/><span className="c1-laps">等效圈</span><span className="c1-track-distance"><span className="c1-distance-km">{distance.toFixed(1)} km</span> <i>·</i> <span className="c1-lap-unit">400 m/圈</span></span></>}</span></button>
+ return <button type="button" className={"c1-track"+(distance>=100?" c1-track--wide-value":"")} onClick={()=>setReplay(s=>s+1)} disabled={!!status||total===0} aria-label={status||('跑量 '+distance.toFixed(1)+' 公里，折合 '+lapLabel(total)+' 圈。点击重播所选周的完整里程。')}><svg className="c1-stadium" aria-hidden="true" viewBox="-188 -235 376 470"><defs><radialGradient id="c1-light"><stop stopColor="#fff"/><stop offset=".17" stopColor="#edff98"/><stop offset=".35" stopColor="#b5f51d" stopOpacity=".7"/><stop offset="1" stopColor="#b5f51d" stopOpacity="0"/></radialGradient><pattern id="c1-flag" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="8" height="8" fill="#292a29"/><path fill="#f6f6f6" d="M0 0h4v4H0zM4 4h4v4H4z"/></pattern></defs><g transform="rotate(15)"><StaticStadium/><circle ref={lightRef} cx={px} cy={py} r="18" fill="url(#c1-light)"/><circle ref={coreRef} cx={px} cy={py} r="4" fill="#fff"/></g></svg><span className="c1-track-label" aria-hidden="true">{status?<strong>{status}</strong>:<><Display text={display.ended?lapLabel(total):String(display.lap)}/><span className="c1-laps">等效圈</span><span className="c1-track-distance"><span className="c1-distance-km">{distance.toFixed(1)} km</span> <i>·</i> <span className="c1-lap-unit">400 m/圈</span></span></>}</span></button>
 }
 const compact=(date:string)=>date.slice(5).replace('-','.');
 const today=()=>calendarDateFromDateTime(new Date().toISOString());

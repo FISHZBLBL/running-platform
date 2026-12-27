@@ -1,3 +1,4 @@
+import { extractRunLocationEvidence } from "../shared/runLocation";
 import { extractIndexedSplitEvidence, extractRunDraftFromText, getRunOcrWarnings, type RunOcrPatch, type SplitDraft } from "./ocr";
 
 /** OCR text is kept with its image and pass. Never concatenate arbitrary images. */
@@ -53,6 +54,7 @@ type Observations = Map<string, Map<string, Set<string>>>;
 
 const overviewLabels: Record<keyof RunOcrPatch, string> = {
   dateTime: "日期时间",
+  runLocation: "跑步类型",
   distanceKm: "距离",
   duration: "总用时",
   avgPace: "平均配速",
@@ -112,6 +114,7 @@ function normalizeField(path: string, value: string): string | null {
   }
   switch (key) {
     case "distanceKm": return numberRange(value, 0.01, 1000);
+    case "runLocation": return value === "indoor" || value === "outdoor" ? value : null;
     case "avgHeartRateBpm":
     case "heartRateBpm": return numberRange(value, 30, 250);
     case "avgCadenceSpm":
@@ -189,7 +192,9 @@ export function buildImportBatch(pages: ImportPage[], distanceHint?: string, ref
       ? `${name}（第 ${index+1} 张）` : name;
     const flags = classifyPage(page.text);
     const splitFlags = page.splitText ? classifyPage(page.splitText) : {splits:false};
-    const classification = [flags.overview ? "总览" : "", flags.splits || splitFlags.splits ? "单段" : "", flags.weather ? "天气" : ""].filter(Boolean);
+    const locationEvidence = extractRunLocationEvidence(page.text);
+    for (const location of locationEvidence) record(observations, "runLocation", location, source);
+    const classification = [locationEvidence.length && !flags.overview && !flags.splits ? "跑步类型" : "", flags.overview ? "总览" : "", flags.splits || splitFlags.splits ? "单段" : "", flags.weather ? "天气" : ""].filter(Boolean);
     kinds.push(classification.join(" / ") || (page.error ? "识别失败" : "未知"));
     if (page.error) notes.push(`${source}：${page.error}。已保留其他截图的识别结果。`);
 
@@ -200,7 +205,7 @@ export function buildImportBatch(pages: ImportPage[], distanceHint?: string, ref
     if (flags.overview || flags.weather) {
       const patch = extractRunDraftFromText(overviewText, referenceDate);
       for (const key of Object.keys(overviewLabels) as Array<keyof RunOcrPatch>) {
-        if (flags.overview && !weatherKeys.has(key)) record(observations, key, patch[key], source);
+        if (flags.overview && key !== "runLocation" && !weatherKeys.has(key)) record(observations, key, patch[key], source);
       }
       if (flags.weather) {
         // A tall scroll screenshot can place the weather below the split table.
@@ -321,6 +326,6 @@ export function buildImportBatch(pages: ImportPage[], distanceHint?: string, ref
     if (dropped.length) notes.push(`第 ${dropped.join("、")} 段超出已确认的公里段或无法确认尾段时间，未写入。`);
   }
 
-  if (conflicts.length) notes.push("存在识别值不一致的字段，已留空，请选择或手动填写正确数值。");
+  if (conflicts.length) notes.push("存在识别值不一致的字段，请选择或手动填写正确内容。");
   return {patch, splits, conflicts, notes:[...new Set(notes)], kinds, needsDistance, blocked:false};
 }
