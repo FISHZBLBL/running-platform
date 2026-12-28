@@ -36,19 +36,28 @@ export default async function uploads(req: Request): Promise<Response> {
     if (totalBytes > MAX_TOTAL_BYTES) {
       return json({ error: "本次截图总大小不能超过 4 MB。" }, { status: 413 });
     }
-    const keys: string[] = [];
-    for (const file of files) {
+    const items = files.map((file) => {
       const extension = IMAGE_EXTENSIONS[file.type.toLowerCase()];
-      if (!extension) {
-        return json({ error: "仅支持 JPG、PNG、WebP、HEIC 或 HEIF 图片。" }, { status: 400 });
-      }
-      const key = screenshotKey(username, runId, crypto.randomUUID(), extension);
-      await storage().putFile(key, {
-        body: Buffer.from(await file.arrayBuffer()),
+      if (!extension) return null;
+      return {
+        file,
+        key: screenshotKey(username, runId, crypto.randomUUID(), extension),
         contentType: file.type || "application/octet-stream"
-      });
-      keys.push(key);
+      };
+    });
+    if (items.some((item) => item === null)) {
+      return json({ error: "仅支持 JPG、PNG、WebP、HEIC 或 HEIF 图片。" }, { status: 400 });
     }
+    const validItems = items as Array<{ file: File; key: string; contentType: string }>;
+    await Promise.all(
+      validItems.map(async (item) => {
+        await storage().putFile(item.key, {
+          body: Buffer.from(await item.file.arrayBuffer()),
+          contentType: item.contentType
+        });
+      })
+    );
+    const keys = validItems.map((item) => item.key);
     return json({ keys }, { status: 201 });
   } catch (error) {
     return errorResponse(error);

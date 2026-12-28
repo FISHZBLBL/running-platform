@@ -21,7 +21,7 @@ import {
   type SplitDraft,
   type SplitMetricField
 } from "./ocr";
-import { applyRunLocationEvidence, runLocationLabel } from "@shared/runLocation";
+import { applyRunLocationEvidence, extractRunLocationEvidence, runLocationLabel } from "@shared/runLocation";
 import { buildPrediction, buildPredictionBacktest } from "@shared/predictions";
 import { buildWeekSummary, calendarDateFromDateTime, findLikelyDuplicate, resolveRunTime, runInputMinute, runLocalDate, runLocalMonth } from "@shared/runDates";
 import { normalizeTailDurationInput } from "@shared/timeInputs";
@@ -482,11 +482,74 @@ function effortCropRectangle(width: number, height: number) {
 
 async function createEffortScoreCanvas(file: File): Promise<HTMLCanvasElement> {
   const decoded = await decodeImageForOcr(file);
-  const rectangle = effortCropRectangle(decoded.width, decoded.height);
+  const working = document.createElement("canvas");
+  working.width = decoded.width;
+  working.height = decoded.height;
+  const workingContext = working.getContext("2d", { willReadFrequently: true });
+  if (!workingContext) {
+    decoded.close();
+    throw new Error("无法创建耗能评分识别画布");
+  }
+  workingContext.drawImage(decoded.source, 0, 0);
+  const scanLeft = Math.floor(decoded.width * 0.05);
+  const scanRight = Math.floor(decoded.width * 0.22);
+  const scanTop = Math.floor(decoded.height * 0.68);
+  const scanBottom = Math.floor(decoded.height * 0.97);
+  const scanWidth = Math.max(1, scanRight - scanLeft);
+  const scanHeight = Math.max(1, scanBottom - scanTop);
+  const scanPixels = workingContext.getImageData(scanLeft, scanTop, scanWidth, scanHeight).data;
+
+  // Group bright-violet badge pixels into vertical bands so bottom tab-bar tints cannot stretch the crop.
+  type Band = { minX: number; maxX: number; minY: number; maxY: number; count: number };
+  const bands: Band[] = [];
+  for (let y = 0; y < scanHeight; y += 1) {
+    let rowMinX = scanWidth;
+    let rowMaxX = -1;
+    let rowCount = 0;
+    for (let x = 0; x < scanWidth; x += 1) {
+      const offset = (y * scanWidth + x) * 4;
+      const r = scanPixels[offset];
+      const g = scanPixels[offset + 1];
+      const b = scanPixels[offset + 2];
+      if (b >= 160 && r >= 115 && b > g + 60) {
+        if (x < rowMinX) rowMinX = x;
+        if (x > rowMaxX) rowMaxX = x;
+        rowCount += 1;
+      }
+    }
+    if (!rowCount) continue;
+    const prev = bands.at(-1);
+    if (prev && y - prev.maxY <= Math.max(4, Math.round(decoded.height * 0.008))) {
+      prev.minX = Math.min(prev.minX, rowMinX);
+      prev.maxX = Math.max(prev.maxX, rowMaxX);
+      prev.maxY = y;
+      prev.count += rowCount;
+    } else {
+      bands.push({ minX: rowMinX, maxX: rowMaxX, minY: y, maxY: y, count: rowCount });
+    }
+  }
+
+  const bestBand = bands
+    .filter((band) =>
+      band.count >= 40 &&
+      band.maxX - band.minX + 1 <= decoded.width * 0.16 &&
+      band.maxY - band.minY + 1 <= decoded.height * 0.09
+    )
+    .sort((a, b) => b.count - a.count)[0];
+
+  const pad = 12;
+  const rectangle = bestBand
+    ? {
+        left: Math.max(0, scanLeft + bestBand.minX - pad),
+        top: Math.max(0, scanTop + bestBand.minY - pad),
+        width: Math.min(decoded.width - Math.max(0, scanLeft + bestBand.minX - pad), bestBand.maxX - bestBand.minX + 1 + pad * 2),
+        height: Math.min(decoded.height - Math.max(0, scanTop + bestBand.minY - pad), bestBand.maxY - bestBand.minY + 1 + pad * 2)
+      }
+    : effortCropRectangle(decoded.width, decoded.height);
   const scale = 4;
   const canvas = document.createElement("canvas");
-  canvas.width = rectangle.width * scale;
-  canvas.height = rectangle.height * scale;
+  canvas.width = Math.max(1, rectangle.width) * scale;
+  canvas.height = Math.max(1, rectangle.height) * scale;
   const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) {
     decoded.close();
@@ -509,8 +572,43 @@ async function createEffortScoreCanvas(file: File): Promise<HTMLCanvasElement> {
 
   const image = context.getImageData(0, 0, canvas.width, canvas.height);
   for (let index = 0; index < image.data.length; index += 4) {
-    const isBrightGlyph = Math.max(image.data[index], image.data[index + 1], image.data[index + 2]) >= 125;
-    const value = isBrightGlyph ? 0 : 255;
+    const r = image.data[index];
+    const g = image.data[index + 1];
+    const b = image.data[index + 2];
+    const isGlyph = bestBand
+      ? b >= 145 && r >= 105 && b > g + 45
+      : Math.max(r, g, b) >= 125;
+    const value = isGlyph ? 0 : 255;
+    image.data[index] = value;
+    image.data[index + 1] = value;
+    image.data[index + 2] = value;
+    image.data[index + 3] = 255;
+  }
+  context.putImageData(image, 0, 0);
+  return canvas;
+}
+
+async function createOverviewHeaderCanvas(file: File): Promise<HTMLCanvasElement> {
+  const decoded = await decodeImageForOcr(file);
+  const left = Math.floor(decoded.width * 0.04);
+  const top = Math.floor(decoded.height * 0.15);
+  const width = Math.max(1, Math.floor(decoded.width * 0.76));
+  const height = Math.max(1, Math.floor(decoded.height * 0.19));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) {
+    decoded.close();
+    throw new Error("无法创建总览标题识别画布");
+  }
+  context.drawImage(decoded.source, left, top, width, height, 0, 0, width, height);
+  decoded.close();
+  await yieldToMainThread();
+  const image = context.getImageData(0, 0, width, height);
+  for (let index = 0; index < image.data.length; index += 4) {
+    const isBright = Math.max(image.data[index], image.data[index + 1], image.data[index + 2]) >= 140;
+    const value = isBright ? 0 : 255;
     image.data[index] = value;
     image.data[index + 1] = value;
     image.data[index + 2] = value;
@@ -622,7 +720,7 @@ type ScreenshotPage = {
   name: string; text: string; splitText?: string; overviewText?: string; error?: string;
 };
 
-const ocrTerms = ["体能训练详细信息","体能训练时间","总千卡数","动态千卡","环境","相对湿度","空气质量","湿度","天气","气温","温度","距离","平均功率","平均配速","平均心率","平均步频","时间","单段","配速","心率","步频","功率","公里","耗能评分"].map(term=>[new RegExp([...term].join("[ \\t]*"), "g"),term] as const);
+const ocrTerms = ["体能训练详细信息","体能训练时间","总千卡数","动态千卡","环境","相对湿度","空气质量","湿度","天气","气温","温度","距离","平均功率","平均配速","平均心率","平均步频","时间","单段","配速","心率","步频","功率","公里","耗能评分","耗能"].map(term=>[new RegExp([...term].join("[ \\t]*"), "g"),term] as const);
 const cleanOcrSpacing = (value:string) => ocrTerms.reduce((text,[pattern,term])=>text.replace(pattern,term),value).replace(/[ \t]+\n/g,"\n").trim();
 
 // Rebuild reading order by row when a native detector returns separate columns out of order.
@@ -664,7 +762,7 @@ async function readWorkoutImages(files: File[], report: (status: string) => void
       "识别引擎加载"
     );
     await worker.setParameters({
-      tessedit_pageseg_mode: digit ? PSM.SINGLE_CHAR : PSM.SINGLE_BLOCK,
+      tessedit_pageseg_mode: digit ? PSM.SINGLE_WORD : PSM.SINGLE_BLOCK,
       tessedit_char_whitelist: digit ? "0123456789" : "",
       preserve_interword_spaces: "1"
     });
@@ -692,9 +790,16 @@ async function readWorkoutImages(files: File[], report: (status: string) => void
               const recovered=buildOverviewMetricSupplement(page.text,await read(canvas));
               if (recovered) supplements.push(recovered);
             }
-            if (stillCurrent() && /耗能|努力程度/.test(page.text) && !extractRunDraftFromOcrText(page.text).effortScore) {
-              const score=await read(await createEffortScoreCanvas(file),true);
-              if (/^[1-9]$|^10$/.test(score)) supplements.push(`耗能评分 ${score}`);
+            if (stillCurrent() && extractRunLocationEvidence(page.text).length === 0) {
+              const headerText = await read(await createOverviewHeaderCanvas(file));
+              const headerLocations = extractRunLocationEvidence(headerText);
+              if (headerLocations.length === 1) {
+                supplements.push(headerLocations[0] === "indoor" ? "室内跑步" : "户外跑步");
+              }
+            }
+            if (stillCurrent() && /耗\s*能|努力程度/.test(page.text) && !extractRunDraftFromOcrText(page.text).effortScore) {
+              const score = (await read(await createEffortScoreCanvas(file), true)).trim();
+              if (/^(?:10|[1-9])$/.test(score)) supplements.push(`耗能评分 ${score}`);
             }
           } catch { /* Keep the readable full page if an optional crop fails. */ }
           page.overviewText=supplements.join("\n");
@@ -3171,6 +3276,7 @@ function RunForm({
     files.some(f=>!["image/jpeg","image/png","image/webp","image/heic","image/heif"].includes(f.type.toLowerCase()));
   const [filePreviews, setFilePreviews] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [saveStage, setSaveStage] = useState<"" | "uploading" | "saving">("");
   const [message, setMessage] = useState("");
   const [recognizedText, setRecognizedText] = useState("");
   const [importBusy, setImportBusy] = useState(false);
@@ -3183,6 +3289,8 @@ function RunForm({
   draftRef.current = draft;
   const editedDate = useRef(false);
   const locationLocked = useRef(editingRun?.runLocation !== undefined);
+  const manualFields = useRef<Set<string>>(new Set());
+  const uploadedBatchRef = useRef<{ signature: string; keys: string[] } | null>(null);
   const clearIssue = (path: string) => setImportConflicts((prev) => prev.filter(item => item.path !== path));
   const isNarrow = useNarrowViewport();
   const [mobileSections, setMobileSections] = useState({ performance: true, environment: false, notes: false });
@@ -3194,6 +3302,9 @@ function RunForm({
     recognitionSession.invalidate();
     editedDate.current = false;
     locationLocked.current = editingRun?.runLocation !== undefined;
+    manualFields.current.clear();
+    uploadedBatchRef.current = null;
+    setSaveStage("");
     setImportBusy(false); setImportPages([]); setImportReport(null); setImportConflicts([]); setProgress(""); setMessage("");
     setMobileSections({
       performance: true,
@@ -3214,6 +3325,7 @@ function RunForm({
   function setField<K extends keyof RunDraft>(key: K, value: RunDraft[K]) {
     if (key === "runLocation") locationLocked.current = true;
     if (key === "dateTime") editedDate.current = true;
+    manualFields.current.add(String(key));
     clearIssue(String(key));
     setDraft((current) => ({ ...current, [key]: value }));
   }
@@ -3223,6 +3335,7 @@ function RunForm({
   }
 
   function setSplit(index: number, key: keyof SplitDraft, value: string) {
+    manualFields.current.add(`${index + 1}:${key}`);
     setDraft((current) => ({
       ...current,
       splits: current.splits.map((split, splitIndex) => (splitIndex === index ? { ...split, [key]: value } : split))
@@ -3248,6 +3361,18 @@ function RunForm({
   }
 
   function removeSplit(index: number) {
+    const shiftedManual = new Set<string>();
+    for (const path of manualFields.current) {
+      const match = /^(\d+):(.*)$/.exec(path);
+      if (!match) {
+        shiftedManual.add(path);
+        continue;
+      }
+      const rowNum = Number(match[1]);
+      if (rowNum === index + 1) continue;
+      shiftedManual.add(rowNum > index + 1 ? `${rowNum - 1}:${match[2]}` : path);
+    }
+    manualFields.current = shiftedManual;
     setImportConflicts(prev => prev.filter(item => !item.path.startsWith(`${index + 1}:`)).map(item => {
       const match = /^(\d+):(.*)$/.exec(item.path);
       if (!match || Number(match[1]) <= index + 1) return item;
@@ -3349,7 +3474,18 @@ function RunForm({
           throw new Error(`第 ${index + 1} 段的功率需为大于或等于 0 的数字，或留空。`);
         }
       }
-      const uploaded = files.length > 0 && attachImages && !attachmentLimit ? await api.uploadScreenshots(draft.id, files) : { keys: [] };
+      let uploadedKeys: string[] = [];
+      if (files.length > 0 && attachImages && !attachmentLimit) {
+        const signature = `${draft.id}|${files.map((file) => `${file.name}:${file.size}:${file.lastModified}:${file.type}`).join(";")}`;
+        if (uploadedBatchRef.current?.signature === signature) {
+          uploadedKeys = uploadedBatchRef.current.keys;
+        } else {
+          setSaveStage("uploading");
+          const uploaded = await api.uploadScreenshots(draft.id, files);
+          uploadedKeys = uploaded.keys;
+          uploadedBatchRef.current = { signature, keys: uploadedKeys };
+        }
+      }
       const splits: RunSplit[] = draft.splits.map((split, index) => split.kind === "tail"
         ? {
             index: index + 1,
@@ -3392,10 +3528,11 @@ function RunForm({
         },
         notes: draft.notes,
         splits,
-        screenshotKeys: [...draft.screenshotKeys, ...uploaded.keys],
+        screenshotKeys: [...draft.screenshotKeys, ...uploadedKeys],
         createdAt: editingRun?.createdAt ?? new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
+      setSaveStage("saving");
       let savedRun: RunningRecord;
       if (editingRun) {
         savedRun = (await api.updateRun(payload)).run;
@@ -3404,6 +3541,8 @@ function RunForm({
       }
       setDraft(newRunDraft());
       setFiles([]);
+      manualFields.current.clear();
+      uploadedBatchRef.current = null;
       setRecognizedText(""); setImportReport(null); setImportPages([]); setImportConflicts([]);
       setMessage(editingRun ? "跑步记录已更新。" : "跑步记录已保存。");
       onSaved(savedRun);
@@ -3412,6 +3551,7 @@ function RunForm({
     } finally {
       saving.current = false;
       setBusy(false);
+      setSaveStage("");
     }
   }
 
@@ -3425,6 +3565,11 @@ function RunForm({
       avgPowerW:"平均功率",avgCadenceSpm:"平均步频",avgHeartRateBpm:"平均心率",elevationGainM:"爬升",
       effortScore:"耗能评分",temperatureC:"气温",humidityPct:"湿度",aqi:"空气质量",pace:"配速",heartRateBpm:"心率",powerW:"功率",cadenceSpm:"步频"};
     const assign = (path:string, old:string, incoming:string) => {
+      if (manualFields.current.has(path) && old) {
+        const conflictIndex = issues.findIndex((item) => item.path === path);
+        if (conflictIndex >= 0) issues.splice(conflictIndex, 1);
+        return old;
+      }
       if (!incoming) return old;
       const same = old === incoming || (/^\d+:\d\d(?::\d\d)?$/.test(old) && old.replace(/^0+(?=\d)/,"")===incoming.replace(/^0+(?=\d)/,""))
         || (/^-?\d+(\.\d+)?$/.test(old) && Number(old) === Number(incoming));
@@ -3482,6 +3627,7 @@ function RunForm({
 
   async function importScreenshots(selected: File[]) {
     const isCurrent=recognitionSession.begin();
+    uploadedBatchRef.current = null;
     setAttachImages(true); setFiles(selected); setRecognizedText(""); setImportPages([]); setImportReport(null); setImportConflicts([]); setMessage(""); setProgress("");
     if (!selected.length) {setImportBusy(false);return;}
     setImportBusy(true);
@@ -3641,7 +3787,7 @@ function RunForm({
               <input value={draft.avgPowerW} onChange={(event) => setField("avgPowerW", event.target.value)} inputMode="numeric" />
             </label>
             <label>
-              Apple Watch 耗能评分
+              体感耗能等级（1–10，非千卡）
               <input
                 type="text"
                 value={draft.effortScore}
@@ -3762,7 +3908,7 @@ function RunForm({
         {message && <p className={`form-message wide${isErrorMessage(message) ? " is-error" : ""}`}>{message}</p>}
         <div className="run-save-bar wide">
           <button className="primary-button" disabled={busy || importBusy || importConflicts.length > 0 || Boolean(importReport?.blocked || importReport?.needsDistance)}>
-            {busy ? "保存中..." : editingRun ? "确认更新记录" : "保存跑步记录"}
+            {busy ? (saveStage === "uploading" ? "正在上传截图..." : "正在保存记录...") : editingRun ? "确认更新记录" : "保存跑步记录"}
           </button>
         </div>
       </form>

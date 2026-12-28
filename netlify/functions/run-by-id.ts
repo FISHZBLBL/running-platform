@@ -18,11 +18,12 @@ export default async function runById(req: Request, context: { params?: { id?: s
     if (req.method === "PUT") {
       requireSameOrigin(req);
       requireJsonRequest(req);
-      const existing = await getRun(username, runId);
       const body = await parseJson(req);
       const payload = typeof body === "object" && body !== null ? body : {};
-      const run = validateRunPayload({ ...payload, id: runId }, existing ?? undefined, username);
-      await saveRun(username, run);
+      const run = await saveRun(username, {
+        id: runId,
+        build: (existing) => validateRunPayload({ ...payload, id: runId }, existing, username)
+      });
       return json({ run });
     }
     if (req.method === "DELETE") {

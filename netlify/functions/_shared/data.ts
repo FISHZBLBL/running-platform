@@ -63,25 +63,46 @@ function consistentIndexKey(indexKey: string): string {
 
 // A durable intent precedes every object change. Replaying it is idempotent, so a
 // different function instance can finish an interrupted write before serving data.
-async function recoverRecordMutation<T>(indexKey: string): Promise<void> {
-  const pending = await readJson<RecordMutation<T>>(pendingMutationKey(indexKey));
-  if (!pending) return;
-  for (const put of pending.puts) await writeJson(put.key, put.value);
-  for (const key of pending.deletes) await storage().delete(key);
-  await writeJson(indexKey, pending.records);
-  await storage().putText(consistentIndexKey(indexKey), "2");
+async function applyRecordMutation<T>(
+  indexKey: string,
+  pending: RecordMutation<T>,
+  alreadyConsistent = false
+): Promise<void> {
+  if (pending.puts.length > 0 || pending.deletes.length > 0) {
+    await Promise.all([
+      ...pending.puts.map((put) => writeJson(put.key, put.value)),
+      ...pending.deletes.map((key) => storage().delete(key))
+    ]);
+  }
+  if (alreadyConsistent) {
+    await writeJson(indexKey, pending.records);
+  } else {
+    await Promise.all([
+      writeJson(indexKey, pending.records),
+      storage().putText(consistentIndexKey(indexKey), "2")
+    ]);
+  }
   await storage().delete(pendingMutationKey(indexKey));
 }
 
-async function currentRecords<T>(indexKey: string, readObjects: () => Promise<T[]>): Promise<T[]> {
-  await recoverRecordMutation<T>(indexKey);
-  const indexed = await readListIndex<T>(indexKey);
-  if (indexed && await storage().getText(consistentIndexKey(indexKey))) return indexed;
+async function currentRecords<T>(indexKey: string, readObjects: () => Promise<T[]>): Promise<{ records: T[]; consistent: boolean }> {
+  const [pending, indexed, consistent] = await Promise.all([
+    readJson<RecordMutation<T>>(pendingMutationKey(indexKey)),
+    readListIndex<T>(indexKey),
+    storage().getText(consistentIndexKey(indexKey))
+  ]);
+  if (pending) {
+    await applyRecordMutation(indexKey, pending, Boolean(consistent));
+    return { records: pending.records, consistent: true };
+  }
+  if (indexed && consistent) return { records: indexed, consistent: true };
   // One-time reconciliation also repairs indexes left inconsistent by older builds.
   const records = await readObjects();
-  await writeJson(indexKey, records);
-  await storage().putText(consistentIndexKey(indexKey), "2");
-  return records;
+  await Promise.all([
+    writeJson(indexKey, records),
+    storage().putText(consistentIndexKey(indexKey), "2")
+  ]);
+  return { records, consistent: true };
 }
 
 async function listRecords<T>(indexKey: string, readObjects: () => Promise<T[]>): Promise<T[]> {
@@ -89,7 +110,7 @@ async function listRecords<T>(indexKey: string, readObjects: () => Promise<T[]>)
     readListIndex<T>(indexKey), storage().getText(pendingMutationKey(indexKey)), storage().getText(consistentIndexKey(indexKey))
   ]);
   if (indexed && !pending && consistent) return indexed;
-  return withIndexLock(indexKey, () => currentRecords(indexKey, readObjects), RECORD_LOCK_OPTIONS);
+  return withIndexLock(indexKey, async () => (await currentRecords(indexKey, readObjects)).records, RECORD_LOCK_OPTIONS);
 }
 
 async function mutateRecords<T, R>(
@@ -98,10 +119,10 @@ async function mutateRecords<T, R>(
   prepare: (records: T[]) => { mutation: RecordMutation<T>; result: R }
 ): Promise<R> {
   return withIndexLock(indexKey, async () => {
-    const records = await currentRecords(indexKey, readObjects);
+    const { records, consistent } = await currentRecords(indexKey, readObjects);
     const { mutation, result } = prepare(records);
     await writeJson(pendingMutationKey(indexKey), mutation);
-    await recoverRecordMutation<T>(indexKey);
+    await applyRecordMutation(indexKey, mutation, consistent);
     return result;
   }, RECORD_LOCK_OPTIONS);
 }
@@ -165,16 +186,17 @@ async function withIndexLock<T>(indexKey: string, task: () => Promise<T>, option
   const heartbeatMs = options.heartbeatMs;
 
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const lock: LockRecord = { owner, acquiredAt: Date.now() };
+    const acquiredAt = Date.now();
+    const lock: LockRecord = { owner, acquiredAt };
     if (await storage().putTextIfAbsent(lockKey, JSON.stringify(lock))) {
       const heartbeatKey = `${lockKey}.heartbeat.${owner}`;
       let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+      let wroteHeartbeat = false;
       try {
         if (heartbeatMs) {
-          const heartbeat = async () => storage().putText(heartbeatKey, String(Date.now()));
-          await heartbeat();
           heartbeatTimer = setInterval(() => {
-            void heartbeat().catch((error) => {
+            wroteHeartbeat = true;
+            void storage().putText(heartbeatKey, String(Date.now())).catch((error) => {
               console.error("[index-lock-heartbeat-error]", { lockKey, owner, error });
             });
           }, heartbeatMs);
@@ -182,14 +204,22 @@ async function withIndexLock<T>(indexKey: string, task: () => Promise<T>, option
         return await task();
       } finally {
         if (heartbeatTimer) clearInterval(heartbeatTimer);
-        await releaseLock(lockKey, owner).catch((error) => {
-          console.error("[index-lock-release-error]", { lockKey, owner, error });
-        });
-        if (heartbeatMs) {
-          await storage().delete(heartbeatKey).catch((error) => {
-            console.error("[index-lock-heartbeat-cleanup-error]", { lockKey, owner, error });
-          });
+        const cleanup: Promise<void>[] = [
+          (Date.now() - acquiredAt < staleMs / 2
+            ? storage().delete(lockKey)
+            : releaseLock(lockKey, owner)
+          ).catch((error) => {
+            console.error("[index-lock-release-error]", { lockKey, owner, error });
+          })
+        ];
+        if (wroteHeartbeat) {
+          cleanup.push(
+            storage().delete(heartbeatKey).catch((error) => {
+              console.error("[index-lock-heartbeat-cleanup-error]", { lockKey, owner, error });
+            })
+          );
         }
+        await Promise.all(cleanup);
       }
     }
 
@@ -342,11 +372,25 @@ export async function getRun(username: string, runId: string): Promise<RunningRe
   return (await listRuns(username)).find(run => run.id === runId) ?? null;
 }
 
-export async function saveRun(username: string, run: RunningRecord): Promise<void> {
-  const key = runKey(username, run.id);
-  await mutateRecords(runsIndexKey(username), () => readRunsFromObjects(username), records => ({
-    mutation: { records: sortRuns([run, ...records.filter(record => record.id !== run.id)]), puts: [{ key, value: run }], deletes: [] }, result: undefined
-  }));
+export async function saveRun(
+  username: string,
+  runOrUpdate: RunningRecord | { id: string; build: (existing: RunningRecord | undefined) => RunningRecord }
+): Promise<RunningRecord> {
+  const targetId = "build" in runOrUpdate ? runOrUpdate.id : runOrUpdate.id;
+  const validatedTargetKey = runKey(username, targetId);
+  return mutateRecords(runsIndexKey(username), () => readRunsFromObjects(username), records => {
+    const existing = records.find(record => record.id === targetId);
+    const run = "build" in runOrUpdate ? runOrUpdate.build(existing) : runOrUpdate;
+    const key = run.id === targetId ? validatedTargetKey : runKey(username, run.id);
+    return {
+      mutation: {
+        records: sortRuns([run, ...records.filter(record => record.id !== run.id)]),
+        puts: [{ key, value: run }],
+        deletes: []
+      },
+      result: run
+    };
+  });
 }
 
 export async function deleteRun(username: string, runId: string): Promise<void> {

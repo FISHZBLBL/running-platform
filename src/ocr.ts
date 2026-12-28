@@ -121,16 +121,32 @@ function extractCadenceValue(text: string, section: string): string | null {
 }
 
 function extractEffortScore(text: string): string | null {
-  const section = sectionAfterLabel(text, /(?:耗能(?:评分)?|努力程度)/, ["摘要", "Fitness+", "体能训练", "共享"]);
-  if (!section) return null;
+  const normalized = text.normalize("NFKC");
+  const label = /(?:耗\s*能(\s*评\s*分)?|努力程度)/;
+  const match = label.exec(normalized);
+  if (!match || match.index === undefined) return null;
+  const isExplicitScoreLabel = Boolean(match[1]);
+  const stopLabels = ["摘要", "Fitness+", "体能训练", "共享", "单段", "动态千卡", "总千卡", "千卡", "干卡"];
+  const start = match.index + match[0].length;
+  const stop = stopLabels
+    .map((item) => normalized.indexOf(item, start))
+    .filter((index) => index >= 0)
+    .sort((a, b) => a - b)[0];
+  const rawSection = normalized.slice(start, stop ?? start + 160);
+  // Strip numbers tied to workout/calorie/date units so 513/575 kcal or dates never masquerade as effort 1-10.
+  const cleaned = rawSection.replace(/\d+(?:\.\d+)?\s*(?:千卡|干卡|kcal|公里|km|%|次|步|瓦|[Ww]\b|米|月|日)/gi, " ");
+  const tokens = [...cleaned.matchAll(/(?:^|[^\d.:])(10|[1-9])(?=$|[^\d.:])/g)].map((item) => item[1]);
 
-  // Apple Watch 的中文等级名称可以在数字被误识别时提供更可靠的校正依据。
-  if (section.includes("竭尽全力")) return "9";
-  if (section.includes("困难")) return "7";
-  if (section.includes("适中")) return "6";
+  // Apple Watch 的中文等级名称可以在数字被误识别时提供校验，但不能覆盖同档位内的合法分值（例如困难=8）。
+  if (rawSection.includes("竭尽全力")) return tokens.find((token) => token === "9" || token === "10") ?? "9";
+  if (rawSection.includes("非常困难") || rawSection.includes("很吃力") || rawSection.includes("困难")) {
+    return tokens.find((token) => token === "7" || token === "8") ?? "7";
+  }
+  if (rawSection.includes("适中")) return tokens.find((token) => token === "4" || token === "5" || token === "6") ?? "6";
+  if (rawSection.includes("轻松")) return tokens.find((token) => token === "1" || token === "2" || token === "3") ?? null;
 
-  const scoreMatch = section.match(/(?:^|\D)(10|[1-9])(?=\D|$)/);
-  return scoreMatch?.[1] ?? null;
+  if (isExplicitScoreLabel) return tokens[0] ?? null;
+  return tokens.length === 1 ? tokens[0] : null;
 }
 
 function normalizeSplitText(text: string): string {
@@ -767,12 +783,29 @@ function extractWeather(text: string): RunOcrPatch {
   const preceding = reverseLabels?.index === undefined
     ? ""
     : normalized.slice(0, reverseLabels.index).trimEnd().split(/\r?\n/).at(-1) ?? "";
-  const reverseTemperature = preceding.match(tempInPanel)?.[1];
-  const reverseHumidity = preceding.match(humidInPanel)?.[1];
+  // Also recover a caption line where 天气/湿度 were OCR-garbled (e.g. "x5 EE 空气质量"),
+  // as long as the immediately preceding non-empty line carries intact ° / % units.
+  const lines = normalized.split(/\r?\n/);
+  const fallbackCaptionIndex = lines.findIndex((line) => /(?:空气质量(?:指数)?|空氣品質(?:指數)?|\bAQI\b|湿度|濕度|humidity)/i.test(line));
+  let fallbackPreceding = "";
+  if (fallbackCaptionIndex > 0) {
+    for (let i = fallbackCaptionIndex - 1; i >= 0; i -= 1) {
+      const candidate = lines[i].trim();
+      if (candidate) {
+        if (tempInPanel.test(candidate) || humidInPanel.test(candidate)) {
+          fallbackPreceding = candidate;
+        }
+        break;
+      }
+    }
+  }
+  const reverseTemperature = preceding.match(tempInPanel)?.[1] ?? fallbackPreceding.match(tempInPanel)?.[1];
+  const reverseHumidity = preceding.match(humidInPanel)?.[1] ?? fallbackPreceding.match(humidInPanel)?.[1];
   // Require an intact humidity unit before any bare AQI number in this
   // value row, and allow optional Chinese/English air-quality rating words.
   const aqiSuffix = "(?:\\s*(?:优|優|良|好|中等|差|轻度污染|輕度污染|中度污染|重度污染|严重污染|嚴重污染|good|moderate|poor|fair|unhealthy))?\\s*$";
-  const reverseAqi = preceding.match(new RegExp("\\d{1,3}(?:\\.\\d+)?\\s*%[^\\d\\r\\n:\\u4e00-\\u9fff]{0,14}(\\d{1,3})" + aqiSuffix, "i"))?.[1];
+  const reverseAqiPattern = new RegExp("\\d{1,3}(?:\\.\\d+)?\\s*%[^\\d\\r\\n:\\u4e00-\\u9fff]{0,14}(\\d{1,3})" + aqiSuffix, "i");
+  const reverseAqi = preceding.match(reverseAqiPattern)?.[1] ?? fallbackPreceding.match(reverseAqiPattern)?.[1];
   const result: RunOcrPatch = {};
   const t = pick(
     region.match(new RegExp(labelled(tempLabel, temperature).source + "(?!\\s*°?\\s*F\\b)", "i"))?.[1] ??
@@ -803,78 +836,117 @@ function extractWeather(text: string): RunOcrPatch {
   return result;
 }
 
+export type IndexedSplitEvidence = {
+  index: number;
+  patch: Partial<SplitDraft>;
+  clippedFields?: Partial<Record<keyof SplitDraft, true>>;
+};
+
 /**
  * Partial, indexed evidence from a single OCR pass. No inferred row numbers,
  * no merging by array position, no time-as-pace fallback. A second result for
  * the same index is intentionally retained for the caller to flag conflicts.
  */
-export function extractIndexedSplitEvidence(text: string): { index: number; patch: Partial<SplitDraft> }[] {
+export function extractIndexedSplitEvidence(text: string): IndexedSplitEvidence[] {
   const normalized = normalizeSplitText(text.normalize("NFKC"));
   const rowPattern = /(?:^|\n)\s*(?:[>›❯»〉❭❱|｜]\s*){0,3}(\d{1,2})(?=\s+(?:["']?\s*)?(?:\d{1,2}:\d{2}|\d{1,2}\s*'\s*\d{2}|\d{2,3}\s*(?:次|bpm|步|spm|瓦|[Ww]\b)|0\s*(?:瓦|[Ww]\b)|[:'"]\s*\d{1,2}|\d{1,2}["']))/gi;
   const matches = [...normalized.matchAll(rowPattern)];
-  return matches.flatMap((row, position) => {
+  const clippedPacePattern = /(?:^|[\s"”])(?:[2-9]\d|\d{3,})\s*'\s*\d{2}|(?:^|[\s"”])'\s*\d{2}\s*["']{1,3}/;
+
+  const parsed = matches.map((row, position) => {
     const index = Number(row[1]);
-    if (index <= 0) return [];
     const start = (row.index ?? 0) + row[0].length;
     const end = matches[position + 1]?.index ?? normalized.length;
-    // The final row must not consume labels/values from another table, a
-    // repeated OCR pass, or the app's lower section.
     const chunk = normalized.slice(start, end).split(/\n(?:单段|环境|天气|摘要|体能训练详细信息|共享|时间\s+配速|心率\s+(?:功率|步频))/)[0];
     const headerBefore = normalized.slice(0, row.index ?? 0);
-    const header = headerBefore.slice(Math.max(headerBefore.lastIndexOf("单段"), 0))
+    const blockStart = Math.max(headerBefore.lastIndexOf("单段"), 0);
+    const header = headerBefore.slice(blockStart)
       .split("\n").filter(line => /时间|配速|心率|功率|步频/.test(line)).slice(-6).join(" ");
+    return { index, chunk, header, blockStart };
+  });
+
+  const blockHasLeftClippedPace = new Set<number>();
+  for (const item of parsed) {
+    const hasTime = /时间/.test(item.header);
+    const hasPace = /配速/.test(item.header);
+    if (!hasTime && !hasPace && clippedPacePattern.test(item.chunk)) {
+      blockHasLeftClippedPace.add(item.blockStart);
+    }
+  }
+
+  return parsed.flatMap(({ index, chunk, header, blockStart }) => {
+    if (index <= 0) return [];
+    const hasTime = /时间/.test(header);
+    const hasPace = /配速/.test(header);
+    const hasPower = /功率/.test(header);
+    const hasCadence = /步频/.test(header);
     const patch: Partial<SplitDraft> = {};
+    const clippedFields: Partial<Record<keyof SplitDraft, true>> = {};
+
+    const heart = chunk.match(/(?<![\d.:])(\d{2,3})\s*(?:次\s*\/?\s*分(?:钟)?|bpm\b)/i);
+    const power = chunk.match(/(?<![\d.:])(0|\d{2,3})\s*(?:瓦|[Ww]\b)/);
+    const cadence = chunk.match(/(?<![\d.:])(\d{2,3})\s*(?:步\s*\/?\s*分(?:钟)?|spm\b|%\s*\/\s*[%9])/i);
+
+    const heartPos = heart?.index ?? Number.POSITIVE_INFINITY;
+    const powerPos = power?.index ?? Number.POSITIVE_INFINITY;
+    const cadencePos = cadence?.index ?? Number.POSITIVE_INFINITY;
 
     // A complete pace has a minute digit followed by a quote and two
     // second digits. A cropped suffix 24"/公里 or :24 is not a pace.
+    // On a left-clipped right-scroll screen (no 时间 and no intact 配速 heading),
+    // any clipped minute in the same table invalidates that table's pace column.
+    const tablePaceClipped = !hasTime && !hasPace && blockHasLeftClippedPace.has(blockStart);
     const pace = chunk.match(/(?:^|[\s"”])(\d{1,2})\s*'\s*(\d{2})\s*(?:['"]{0,3}\s*(?:\/\s*(?:公里|km))?|(?=\s|$))/i);
-    if (pace) {
-      const value = formatPaceCandidate(pace[1], pace[2]);
-      if (value) patch.pace = value;
+    if (pace && !tablePaceClipped) {
+      const pacePos = pace.index ?? 0;
+      const beforeLaterColumns = pacePos < heartPos && pacePos < powerPos && pacePos < cadencePos;
+      const value = beforeLaterColumns ? formatPaceCandidate(pace[1], pace[2]) : null;
+      if (value) {
+        patch.pace = value;
+        if (!hasTime && !hasPace) clippedFields.pace = true;
+      }
     }
-    if (header.includes("时间")) {
+    if (hasTime) {
       const duration = chunk.match(/^\s*(\d{1,2}:[0-5]\d)(?![\d:])/);
       if (duration) patch.duration = duration[1].padStart(5, "0");
       // Some OCR passes render both columns as colon clocks. Only use a
       // second intact clock if the screenshot explicitly has both columns.
-      if (!patch.pace && patch.duration && header.includes("配速")) {
+      if (!patch.pace && patch.duration && hasPace) {
         const secondClock = chunk.match(/^\s*\d{1,2}:[0-5]\d\s+(\d{1,2}):([0-5]\d)(?![\d:])/);
-        if (secondClock) {
+        if (secondClock && (secondClock.index ?? 0) < heartPos && (secondClock.index ?? 0) < powerPos && (secondClock.index ?? 0) < cadencePos) {
           const value = formatPaceCandidate(secondClock[1], secondClock[2]);
           if (value) patch.pace = value;
         }
       }
     }
-    const heart = chunk.match(/(?<![\d.:])(\d{2,3})\s*(?:次\s*\/?\s*分(?:钟)?|bpm\b)/i);
-    const power = chunk.match(/(?<![\d.:])(0|\d{2,3})\s*(?:瓦|[Ww]\b)/);
-    const cadence = chunk.match(/(?<![\d.:])(\d{2,3})\s*(?:步\s*\/?\s*分(?:钟)?|spm\b|%\s*\/\s*[%9])/i);
 
-    if (heart) {
+    if (heart && heartPos < powerPos && heartPos < cadencePos) {
       const value = metricInRange(heart[1], 60, 220);
       if (value) patch.heartRateBpm = value;
     }
-    if (power) {
+    if (power && powerPos < cadencePos && (!heart || powerPos > heartPos)) {
       const value = metricInRange(power[1], 0, 600);
       if (value) patch.powerW = value;
-    } else if (header.includes("功率") && heart?.index !== undefined) {
+    } else if (hasPower && heart?.index !== undefined) {
       // Known OCR shapes (218K, 219FR, 198HR) are accepted only with a
       // clear power-column heading and a full 3-digit number immediately
       // after the intact heart-rate reading. Do not use a clipped 2/21K,
-      // nor a number that belongs to the cadence column.
+      // nor a unitless cadence reading when a 步频 column is present.
       const afterHeart = chunk.slice(heart.index + heart[0].length);
       const powerInColumn = afterHeart.match(/^\s*(\d{3})(?:FR|HR|Rg|K)\b/i) ??
-        afterHeart.match(/^\s*(\d{3})\s*$/);
+        (!hasCadence ? afterHeart.match(/^\s*(\d{3})\s*$/) : null);
       if (powerInColumn) {
         const value = metricInRange(powerInColumn[1], 50, 600);
         if (value) patch.powerW = value;
       }
     }
-    if (cadence) {
+    if (cadence && (!heart || cadencePos > heartPos) && (!power || cadencePos > powerPos)) {
       // A plausible, intact three-digit cadence is required; truncated
       // entries (1, 17, 17¢, 17.) remain absent.
       const value = metricInRange(cadence[1], 100, 250);
       if (value) patch.cadenceSpm = value;
     }
-    return Object.keys(patch).length ? [{ index, patch }] : [];
+    if (!Object.keys(patch).length) return [];
+    return [Object.keys(clippedFields).length ? { index, patch, clippedFields } : { index, patch }];
   });
 }

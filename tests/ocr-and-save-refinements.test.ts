@@ -1,0 +1,435 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { extractIndexedSplitEvidence, extractRunDraftFromText } from "../src/ocr";
+import { buildImportBatch } from "../src/ocrBatch";
+import type { RunningRecord } from "../shared/types";
+
+const perf = vi.hoisted(() => ({
+  memory: new Map<string, string>(),
+  files: new Map<string, { body: Buffer; contentType: string }>(),
+  ops: { getText: 0, putText: 0, putTextIfAbsent: 0, putFile: 0, delete: 0, list: 0 },
+  inFlight: 0,
+  waves: 0,
+  maxFileConcurrency: 0,
+  fileInFlight: 0
+}));
+
+function track<T>(op: keyof typeof perf.ops, fn: () => Promise<T>): Promise<T> {
+  perf.ops[op] += 1;
+  if (perf.inFlight === 0) perf.waves += 1;
+  perf.inFlight += 1;
+  return new Promise<T>((resolve, reject) => {
+    setTimeout(() => {
+      fn().then(resolve, reject).finally(() => {
+        perf.inFlight -= 1;
+      });
+    }, 5);
+  });
+}
+
+vi.mock("../netlify/functions/_shared/auth", () => ({
+  requireUsername: () => "runner"
+}));
+vi.mock("../netlify/functions/_shared/storage", () => ({
+  storage: () => ({
+    getText: (key: string) => track("getText", async () => perf.memory.get(key) ?? null),
+    putText: (key: string, value: string) => track("putText", async () => { perf.memory.set(key, value); }),
+    putTextIfAbsent: (key: string, value: string) => track("putTextIfAbsent", async () => {
+      if (perf.memory.has(key)) return false;
+      perf.memory.set(key, value);
+      return true;
+    }),
+    getFile: async (key: string) => perf.files.get(key) ?? null,
+    putFile: (key: string, file: { body: Buffer; contentType: string }) => {
+      perf.fileInFlight += 1;
+      perf.maxFileConcurrency = Math.max(perf.maxFileConcurrency, perf.fileInFlight);
+      return track("putFile", async () => {
+        perf.files.set(key, file);
+      }).finally(() => {
+        perf.fileInFlight -= 1;
+      });
+    },
+    delete: (key: string) => track("delete", async () => { perf.memory.delete(key); }),
+    list: (prefix: string) => track("list", async () => [...perf.memory.keys()].filter((k) => k.startsWith(prefix)))
+  })
+}));
+
+import { saveRun, listRuns } from "../netlify/functions/_shared/data";
+import runById from "../netlify/functions/run-by-id";
+import uploads from "../netlify/functions/uploads";
+
+function resetPerf() {
+  perf.ops = { getText: 0, putText: 0, putTextIfAbsent: 0, putFile: 0, delete: 0, list: 0 };
+  perf.inFlight = 0;
+  perf.waves = 0;
+  perf.maxFileConcurrency = 0;
+  perf.fileInFlight = 0;
+}
+
+function totalOps() {
+  return Object.values(perf.ops).reduce((sum, count) => sum + count, 0);
+}
+
+function syntheticRun(id: string, distanceKm = 5.02): RunningRecord {
+  const ts = "2026-12-28T09:52:00.000Z";
+  return {
+    id,
+    dateTime: ts,
+    localDate: "2026-12-28",
+    shoeId: null,
+    distanceKm,
+    durationSec: 2000,
+    avgPaceSecPerKm: 398,
+    avgPowerW: 0,
+    avgCadenceSpm: 168,
+    avgHeartRateBpm: 181,
+    effortScore: 8,
+    effortSource: "apple-watch",
+    performanceType: null,
+    runLocation: "indoor",
+    elevationGainM: null,
+    weather: { temperatureC: 0, humidityPct: 39, aqi: 47 },
+    notes: "",
+    splits: [],
+    screenshotKeys: [],
+    createdAt: ts,
+    updatedAt: ts
+  };
+}
+
+beforeEach(() => {
+  perf.memory.clear();
+  perf.files.clear();
+  resetPerf();
+});
+
+describe("overview effort vs calories and garbled-caption weather recovery", () => {
+  it("never confuses calorie counts or tab-bar noise with effort score", () => {
+    const text = `
+      2026年12月28日 17:52-18:26
+      体能训练时间 距离
+      33:20 5.02 公里
+      动态干卡 总干卡数
+      518=FF 575 FF
+      平均步频 平均配速
+      168步/分 6'38"/公里
+      平均心率 181次/分
+      耗 能 +
+      加
+      3 4 i
+      JI
+      摘要 体能训练 共享
+    `;
+    const draft = extractRunDraftFromText(text, new Date(2026, 11, 28, 21, 0));
+    expect(draft.effortScore).toBeUndefined();
+    expect(draft).toMatchObject({
+      dateTime: "2026-12-28T17:52",
+      distanceKm: "5.02",
+      duration: "33:20",
+      avgPace: "6:38",
+      avgCadenceSpm: "168",
+      avgHeartRateBpm: "181"
+    });
+  });
+
+  it("keeps calorie units out of effort score even when adjacent", () => {
+    const draft = extractRunDraftFromText("动态千卡 513千卡 总千卡数 575千卡 耗能 513千卡 575千卡 摘要");
+    expect(draft.effortScore).toBeUndefined();
+  });
+
+  it("preserves exact valid score inside the Apple Watch effort label range", () => {
+    expect(extractRunDraftFromText("耗能 8 困难 摘要").effortScore).toBe("8");
+    expect(extractRunDraftFromText("耗能 10 竭尽全力 摘要").effortScore).toBe("10");
+    expect(extractRunDraftFromText("耗能 5 适中 摘要").effortScore).toBe("5");
+  });
+
+  it("recovers 0° / humidity / AQI when 天气 and 湿度 captions are garbled above 空气质量", () => {
+    const text = "CO0° =39% 47\nx5 EE 空气质量\n体能训练详细信息";
+    expect(extractRunDraftFromText(text)).toMatchObject({
+      temperatureC: "0",
+      humidityPct: "39",
+      aqi: "47"
+    });
+  });
+
+  it("does not fabricate weather when line above caption lacks intact ° or % units", () => {
+    const text = "12 39 47\n空气质量";
+    const draft = extractRunDraftFromText(text);
+    expect(draft.temperatureC).toBeUndefined();
+    expect(draft.humidityPct).toBeUndefined();
+    expect(draft.aqi).toBeUndefined();
+  });
+});
+
+describe("complementary multi-screenshot split merging and clipping guards", () => {
+  const ref = new Date(2026, 11, 28, 21, 0);
+  const overview = {
+    name: "overview.jpg",
+    text: `2026年12月28日 17:52-18:26
+      CO0° =39% 47
+      x5 EE 空气质量
+      体能训练详细信息
+      体能训练时间 距离
+      33:20 5.02公里
+      动态千卡 总千卡数
+      513千卡 575千卡
+      平均步频 平均配速
+      168步/分 6'38"/公里
+      平均心率 181次/分
+      耗 能 +
+      加
+      3 4 i`,
+    overviewText: "室内跑步\n耗能评分 8"
+  };
+  const leftSplit = {
+    name: "left.png",
+    text: `单段
+      1.00 公里
+      时间 配速 心率 步频
+      1 06:56 6'56"/公里 153次/分 16
+      2 06:40 6'40"/公里 175次/分 16:
+      3 06:44 6'44"/公里 1386次/分 16
+      4 06:30 6'30"/公里 193次/分 171
+      5 06:16 6'16"/公里 199次/分 171
+      6 00:14 8'31"/公里 1983次/分 12`,
+    splitText: `单段
+      1.00公里
+      时间 配速 心率 步频
+      1 06:56 6'56'/公里 153次/分 16
+      2 06:40 6'40'/公里 175次/分 16
+      3 06:44 6'44'"1/公里 186次/分 16!
+      4 06:30 6'30'"/1/公里 193次/分 17
+      5 06:16 6'16'/公里 199次/分 171
+      6 00:14 8'31"/公里 198次/分 12`
+  };
+  const rightSplit = {
+    name: "right.png",
+    text: `单段
+      1.00 公里
+      BE 心率 步频
+      1 8'56"/公里 153次/分 166步/分
+      2 8'40"/公里 175次/分 169步/分
+      3 85'44"/公里 186次/分 169步/分
+      4 8'30"/公里 193次/分 171步/分
+      5 8'16"/公里 199次/分 171步/分
+      6 8'31"/公里 198次/分 129步/分`,
+    splitText: `单段
+      1.00公里
+      iE 心率 $47
+      1 53'56"/公里 153次/分 166步/分
+      2 5'40"/公里 175次/分 169步/分
+      3 53'44" 1 公里 186次/分 169步/分
+      4 3'30"/公里 193次/分 171步/分
+      5 3'16"/公里 199次/分 171步/分
+      6 8'31"/公里 198次/分 129步/分`
+  };
+
+  const expectedSplits = [
+    { distanceKm: "1", pace: "6:56", heartRateBpm: "153", powerW: "", cadenceSpm: "166" },
+    { distanceKm: "1", pace: "6:40", heartRateBpm: "175", powerW: "", cadenceSpm: "169" },
+    { distanceKm: "1", pace: "6:44", heartRateBpm: "186", powerW: "", cadenceSpm: "169" },
+    { distanceKm: "1", pace: "6:30", heartRateBpm: "193", powerW: "", cadenceSpm: "171" },
+    { distanceKm: "1", pace: "6:16", heartRateBpm: "199", powerW: "", cadenceSpm: "171" },
+    { kind: "tail", duration: "00:14", distanceKm: "", pace: "", heartRateBpm: "", powerW: "", cadenceSpm: "" }
+  ];
+
+  it("merges overview + left + right screens with exact metrics and zero conflicts", () => {
+    const batch = buildImportBatch([overview, leftSplit, rightSplit], undefined, ref);
+    expect(batch.blocked).toBe(false);
+    expect(batch.conflicts).toEqual([]);
+    expect(batch.patch).toEqual({
+      dateTime: "2026-12-28T17:52",
+      runLocation: "indoor",
+      distanceKm: "5.02",
+      duration: "0:33:20",
+      avgPace: "6:38",
+      avgCadenceSpm: "168",
+      avgHeartRateBpm: "181",
+      effortScore: "8",
+      temperatureC: "0",
+      humidityPct: "39",
+      aqi: "47"
+    });
+    expect(batch.splits).toEqual(expectedSplits);
+  });
+
+  it("is order-independent and duplicate-safe", () => {
+    const swapped = buildImportBatch([rightSplit, overview, leftSplit], undefined, ref);
+    const duplicated = buildImportBatch([leftSplit, leftSplit, rightSplit, overview], undefined, ref);
+    expect(swapped.conflicts).toEqual([]);
+    expect(swapped.splits).toEqual(expectedSplits);
+    expect(swapped.patch.runLocation).toBe("indoor");
+    expect(duplicated.conflicts).toEqual([]);
+    expect(duplicated.splits).toEqual(expectedSplits);
+  });
+
+  it("merges partial screens without fabricating missing rows or metrics", () => {
+    const top = {
+      name: "top.png",
+      text: `单段 1.00公里\n时间 配速 心率 步频\n1 06:56 6'56"/公里 153次/分 166步/分\n2 06:40 6'40"/公里 175次/分 169步/分`
+    };
+    const bottom = {
+      name: "bottom.png",
+      text: `单段 1.00公里\n时间 配速 心率 步频\n4 06:30 6'30"/公里 193次/分 171步/分\n5 06:16 6'16"/公里 199次/分 171步/分`
+    };
+    const batch = buildImportBatch([top, bottom], "5.00", ref);
+    expect(batch.splits).toHaveLength(5);
+    expect(batch.splits[2]).toEqual({ distanceKm: "1", pace: "", heartRateBpm: "", powerW: "", cadenceSpm: "" });
+    expect(batch.notes.some((n) => n.includes("第 3 段"))).toBe(true);
+  });
+
+  it("flags real conflicts between intact unclipped screens instead of silently picking one", () => {
+    const altLeft = {
+      name: "alt.png",
+      text: `单段 1.00公里\n时间 配速 心率\n3 06:44 6'44"/公里 188次/分`
+    };
+    const batch = buildImportBatch([overview, leftSplit, rightSplit, altLeft], undefined, ref);
+    expect(batch.conflicts).toContainEqual({
+      path: "3:heartRateBpm",
+      label: "第 3 段心率",
+      choices: [
+        { value: "186", source: "left.png（增强识别）、right.png、right.png（增强识别）" },
+        { value: "188", source: "alt.png" }
+      ]
+    });
+    expect(batch.splits[2].heartRateBpm).toBe("");
+  });
+
+  it("prevents left-clipped-only screens from filling corrupted pace digits", () => {
+    const batch = buildImportBatch([rightSplit], "5.02", ref);
+    expect(batch.splits.slice(0, 5).every((s) => s.pace === "")).toBe(true);
+    expect(batch.splits.slice(0, 5).map((s) => s.cadenceSpm)).toEqual(["166", "169", "169", "171", "171"]);
+  });
+
+  it("prevents a unitless right-clipped cadence from leaking into powerW", () => {
+    const evidence = extractIndexedSplitEvidence(`单段 1.00公里\n心率 功率 步频\n4 193次/分 171`);
+    expect(evidence[0]?.patch.powerW).toBeUndefined();
+    expect(evidence[0]?.patch.cadenceSpm).toBeUndefined();
+  });
+
+  it("rejects an implausible full-km extra row on 5.02 km", () => {
+    const bogusTail = {
+      name: "bogus.png",
+      text: `单段 1.00公里\n时间 配速 心率\n1 06:56 6'56"/公里 153次/分\n6 06:10 6'10"/公里 198次/分`
+    };
+    const batch = buildImportBatch([bogusTail], "5.02", ref);
+    expect(batch.splits).toHaveLength(5);
+    expect(batch.notes.some((n) => n.includes("尾段时间与总距离不符"))).toBe(true);
+  });
+});
+
+describe("save path efficiency and integrity", () => {
+  it("reduces steady-state saveRun and PUT /api/runs/:id ops and sequential waves (pure in-memory mock)", async () => {
+    await saveRun("runner", syntheticRun("seed-run"));
+
+    const trials = 5;
+    const avg = (arr: number[]) => Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(1));
+
+    const saveTimes: number[] = [];
+    let saveOpsSample = { ...perf.ops };
+    let saveWavesSample = 0;
+    for (let i = 1; i <= trials; i += 1) {
+      resetPerf();
+      const t0 = performance.now();
+      await saveRun("runner", syntheticRun(`new-run-${i}`));
+      saveTimes.push(performance.now() - t0);
+      if (i === 1) {
+        saveOpsSample = { ...perf.ops };
+        saveWavesSample = perf.waves;
+      }
+      expect(totalOps()).toBeLessThanOrEqual(9);
+      expect(perf.waves).toBeLessThanOrEqual(7);
+    }
+
+    const editTimes: number[] = [];
+    let editOpsSample = { ...perf.ops };
+    let editWavesSample = 0;
+    for (let i = 1; i <= trials; i += 1) {
+      resetPerf();
+      const t0 = performance.now();
+      const putResponse = await runById(
+        new Request("https://audit.invalid/api/runs/new-run-1", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", Origin: "https://audit.invalid" },
+          body: JSON.stringify({ ...syntheticRun("new-run-1", 5.02 + i * 0.01) })
+        }),
+        { params: { id: "new-run-1" } }
+      );
+      editTimes.push(performance.now() - t0);
+      expect(putResponse.status).toBe(200);
+      expect((await putResponse.json()).run.distanceKm).toBeCloseTo(5.02 + i * 0.01, 5);
+      if (i === 1) {
+        editOpsSample = { ...perf.ops };
+        editWavesSample = perf.waves;
+      }
+      expect(totalOps()).toBeLessThanOrEqual(9);
+      expect(perf.waves).toBeLessThanOrEqual(7);
+    }
+
+    const fullTimes: number[] = [];
+    let fullOpsSample = { ...perf.ops };
+    let fullWavesSample = 0;
+    for (let i = 1; i <= trials; i += 1) {
+      resetPerf();
+      const t0 = performance.now();
+      const form = new FormData();
+      form.set("runId", `combo-run-${i}`);
+      form.append("screenshots", new File([new Uint8Array([1, 2, 3])], "a.png", { type: "image/png" }));
+      form.append("screenshots", new File([new Uint8Array([4, 5, 6])], "b.png", { type: "image/png" }));
+      form.append("screenshots", new File([new Uint8Array([7, 8, 9])], "c.jpg", { type: "image/jpeg" }));
+      const up = await uploads(new Request("https://audit.invalid/api/uploads", {
+        method: "POST",
+        headers: { Origin: "https://audit.invalid" },
+        body: form
+      }));
+      expect(up.status).toBe(201);
+      const { keys } = await up.json() as { keys: string[] };
+      await saveRun("runner", { ...syntheticRun(`combo-run-${i}`), screenshotKeys: keys });
+      fullTimes.push(performance.now() - t0);
+      if (i === 1) {
+        fullOpsSample = { ...perf.ops };
+        fullWavesSample = perf.waves;
+      }
+    }
+
+    expect((await listRuns("runner")).find((r) => r.id === "new-run-1")?.distanceKm).toBeCloseTo(5.07, 5);
+    console.info("[in-memory-save-benchmark]", JSON.stringify({
+      simDelayPerOpMs: 5,
+      trials,
+      saveRun: { avgMs: avg(saveTimes), totalOps: Object.values(saveOpsSample).reduce((a, b) => a + b, 0), waves: saveWavesSample, ops: saveOpsSample },
+      editRunPut: { avgMs: avg(editTimes), totalOps: Object.values(editOpsSample).reduce((a, b) => a + b, 0), waves: editWavesSample, ops: editOpsSample },
+      upload3AndSave: { avgMs: avg(fullTimes), totalOps: Object.values(fullOpsSample).reduce((a, b) => a + b, 0), waves: fullWavesSample, ops: fullOpsSample }
+    }));
+  });
+
+  it("uploads multiple screenshots in parallel and validates MIME types before writing any file", async () => {
+    const validForm = new FormData();
+    validForm.set("runId", "run-upload-1");
+    validForm.append("screenshots", new File([new Uint8Array([1, 2, 3])], "a.png", { type: "image/png" }));
+    validForm.append("screenshots", new File([new Uint8Array([4, 5, 6])], "b.png", { type: "image/png" }));
+    validForm.append("screenshots", new File([new Uint8Array([7, 8, 9])], "c.jpg", { type: "image/jpeg" }));
+
+    const ok = await uploads(new Request("https://audit.invalid/api/uploads", {
+      method: "POST",
+      headers: { Origin: "https://audit.invalid" },
+      body: validForm
+    }));
+    expect(ok.status).toBe(201);
+    expect((await ok.json()).keys).toHaveLength(3);
+    expect(perf.maxFileConcurrency).toBe(3);
+    expect(perf.waves).toBe(1);
+
+    resetPerf();
+    const mixedForm = new FormData();
+    mixedForm.set("runId", "run-upload-2");
+    mixedForm.append("screenshots", new File([new Uint8Array([1])], "ok.png", { type: "image/png" }));
+    mixedForm.append("screenshots", new File(["<svg/>"], "bad.svg", { type: "image/svg+xml" }));
+
+    const bad = await uploads(new Request("https://audit.invalid/api/uploads", {
+      method: "POST",
+      headers: { Origin: "https://audit.invalid" },
+      body: mixedForm
+    }));
+    expect(bad.status).toBe(400);
+    expect(perf.ops.putFile).toBe(0);
+  });
+});

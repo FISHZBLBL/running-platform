@@ -340,6 +340,37 @@ async function localPreviewRequest<T>(path: string, init: RequestInit = {}): Pro
 const MAX_SHOE_PHOTO_BYTES = 4 * 1024 * 1024;
 const ALLOWED_SHOE_PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
 
+async function prepareScreenshotForUpload(file: File): Promise<File> {
+  const mime = file.type.split(";", 1)[0].trim().toLowerCase();
+  if (typeof document === "undefined" || file.size <= 220 * 1024 || (mime !== "image/jpeg" && mime !== "image/png" && mime !== "image/webp")) {
+    return file;
+  }
+  try {
+    const image = "createImageBitmap" in window ? await createImageBitmap(file) : await loadImageFromFile(file);
+    const maxSide = 1600;
+    const longest = Math.max(image.width, image.height);
+    const scale = Math.min(1, maxSide / Math.max(1, longest));
+    const width = Math.max(1, Math.round(image.width * scale));
+    const height = Math.max(1, Math.round(image.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) {
+      if ("close" in image) image.close();
+      return file;
+    }
+    context.drawImage(image, 0, 0, width, height);
+    if ("close" in image) image.close();
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+    if (!blob || blob.size >= file.size) return file;
+    const baseName = file.name.replace(/\.[^.]+$/, "") || "screenshot";
+    return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+  } catch {
+    return file;
+  }
+}
+
 async function prepareShoePhotoForUpload(file: File): Promise<File> {
   const mime = file.type.split(";", 1)[0].trim().toLowerCase();
   if (!ALLOWED_SHOE_PHOTO_TYPES.has(mime)) {
@@ -522,10 +553,11 @@ export const api = {
   saveWeight: (weight: Pick<WeightRecord, "date" | "weightKg"> & { previousDate?: string }) =>
     request<{ weight: WeightRecord }>("/api/weights", { method: "POST", body: JSON.stringify(weight) }),
   deleteWeight: (date: string) => request<{ ok: boolean }>(`/api/weights?date=${encodeURIComponent(date)}`, { method: "DELETE" }),
-  uploadScreenshots: (runId: string, files: File[]) => {
+  uploadScreenshots: async (runId: string, files: File[]) => {
+    const prepared = await Promise.all(files.map(prepareScreenshotForUpload));
     const form = new FormData();
     form.set("runId", runId);
-    files.forEach((file) => form.append("screenshots", file));
+    prepared.forEach((file) => form.append("screenshots", file));
     return request<{ keys: string[] }>("/api/uploads", { method: "POST", body: form });
   },
   prediction: (params: { targetDistanceKm: number; targetFinishSec?: number | null; targetDate?: string | null }) => {

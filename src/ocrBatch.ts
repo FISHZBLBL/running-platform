@@ -162,29 +162,42 @@ function blankSplit(): SplitDraft {
 function plausibleTail(duration: string, fraction: number, pace: string | undefined, totalDuration: string | undefined, fullPaces: string[]): boolean {
   const seconds = clockSeconds(duration);
   if (!seconds) return false;
+  const total = totalDuration && clockSeconds(totalDuration);
+  const paces = fullPaces.map(clockSeconds);
+  const hasFullPaces = paces.length > 0 && paces.every((p): p is number => p !== null);
+  const fullSum = hasFullPaces ? paces.reduce((s, p) => s + p, 0) : null;
   if (fraction < 0.005) {
     // A distance rounded to whole km may have a few seconds of real remainder.
     // Keep such a tail only when the explicit overview time corroborates it.
-    const total = totalDuration && clockSeconds(totalDuration);
-    const paces = fullPaces.map(clockSeconds);
-    if (!total || paces.some((p) => p === null) || seconds > 12) return false;
-    const sum = paces.reduce<number>((s, p) => s + (p ?? 0), 0);
-    return Math.abs(total - sum - seconds) <= 3;
+    if (!total || fullSum === null || seconds > 12) return false;
+    return Math.abs(total - fullSum - seconds) <= 3;
   }
-  const implied = seconds / fraction;
-  if (implied < 90 || implied > 1800) return false;
+  // Apple Watch rounds displayed distance to 0.01 km (±0.005 km), which is
+  // significant for very short tails like 0.02 km (0.015–0.025 km).
+  const minFraction = Math.max(0.001, fraction - 0.005);
+  const maxFraction = fraction + 0.005;
+  if (seconds / maxFraction > 1800 || seconds / minFraction < 90) return false;
+  if (total && fullSum !== null) {
+    const remainder = total - fullSum;
+    if (remainder > 0 && Math.abs(remainder - seconds) <= 5) return true;
+  }
   const paceSeconds = pace && clockSeconds(pace);
   if (!paceSeconds) return true;
-  return Math.abs(seconds - paceSeconds * fraction) <= Math.max(3, paceSeconds * fraction * 0.18);
+  const minExpected = paceSeconds * minFraction;
+  const maxExpected = paceSeconds * maxFraction;
+  const tolerance = Math.max(3, paceSeconds * fraction * 0.18);
+  return seconds >= minExpected - tolerance && seconds <= maxExpected + tolerance;
 }
 
 export function buildImportBatch(pages: ImportPage[], distanceHint?: string, referenceDate = new Date()): ImportBatch {
   const observations: Observations = new Map();
+  const clippedObservations: Observations = new Map();
   const splitIndexes = new Set<number>();
   const conflicts: ImportConflict[] = [];
   const notes: string[] = [];
   const kinds: string[] = [];
   let unsupportedSplitUnit = false;
+  let skippedClipped = false;
 
   pages.forEach((page, index) => {
     const name = page.name || `第 ${index+1} 张`;
@@ -192,7 +205,10 @@ export function buildImportBatch(pages: ImportPage[], distanceHint?: string, ref
       ? `${name}（第 ${index+1} 张）` : name;
     const flags = classifyPage(page.text);
     const splitFlags = page.splitText ? classifyPage(page.splitText) : {splits:false};
-    const locationEvidence = extractRunLocationEvidence(page.text);
+    const locationEvidence = [
+      ...extractRunLocationEvidence(page.text),
+      ...(flags.overview && page.overviewText ? extractRunLocationEvidence(page.overviewText) : [])
+    ];
     for (const location of locationEvidence) record(observations, "runLocation", location, source);
     const classification = [locationEvidence.length && !flags.overview && !flags.splits ? "跑步类型" : "", flags.overview ? "总览" : "", flags.splits || splitFlags.splits ? "单段" : "", flags.weather ? "天气" : ""].filter(Boolean);
     kinds.push(classification.join(" / ") || (page.error ? "识别失败" : "未知"));
@@ -247,6 +263,10 @@ export function buildImportBatch(pages: ImportPage[], distanceHint?: string, ref
         const fields = Object.keys(splitLabels) as Array<keyof SplitDraft>;
         for (const field of fields) {
           const path = `${evidence.index}:${field}`;
+          if (evidence.clippedFields?.[field]) {
+            record(clippedObservations, path, evidence.patch[field], splitSource);
+            continue;
+          }
           record(observations, path, evidence.patch[field], splitSource);
           if (observations.has(path)) splitIndexes.add(evidence.index);
         }
@@ -288,11 +308,14 @@ export function buildImportBatch(pages: ImportPage[], distanceHint?: string, ref
     for (let i = 1; i <= fullCount; i++) {
       const split = blankSplit();
       for (const field of ["pace","heartRateBpm","powerW","cadenceSpm"] as const) {
-        const value = resolve(observations, `${i}:${field}`, `第 ${i} 段${splitLabels[field]}`, conflicts);
+        const path = `${i}:${field}`;
+        const value = resolve(observations, path, `第 ${i} 段${splitLabels[field]}`, conflicts);
         if (value !== undefined) split[field] = value;
+        else if (clippedObservations.has(path)) skippedClipped = true;
       }
       splits.push(split);
     }
+    if (skippedClipped) notes.push("部分截图边缘裁切导致列值不可靠，已跳过未自动填写，请补充完整截图或手动核对。");
     const absent = splits.flatMap((split, i) => !split.pace || !split.heartRateBpm || !split.cadenceSpm ? [i+1] : []);
     if (absent.length) notes.push(`第 ${absent.join("、")} 段有配速、心率或步频待补充，请核对。`);
 
