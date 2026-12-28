@@ -158,7 +158,9 @@ describe("Apple Watch overview OCR parsing", () => {
       avgCadenceSpm: "166",
       avgPowerW: "248",
       elevationGainM: "2",
-      effortScore: "9"
+      effortScore: "9",
+      activeCaloriesKcal: "440",
+      totalCaloriesKcal: "498"
     });
   });
 

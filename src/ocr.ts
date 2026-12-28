@@ -42,6 +42,8 @@ export type RunOcrPatch = Partial<{
   avgHeartRateBpm: string;
   elevationGainM: string;
   effortScore: string;
+  activeCaloriesKcal: string;
+  totalCaloriesKcal: string;
   temperatureC: string;
   humidityPct: string;
   aqi: string;
@@ -669,6 +671,9 @@ export function extractRunDraftFromText(text: string, referenceDate = new Date()
   const pairedPowerCadence = overviewMetrics.match(/平均功率\s+平均步频\s+(\d{2,3})[^\d]{0,20}(\d{2,3})(?=\D|$)/);
   const pairedPower = pairedPowerCadence ? metricInRange(pairedPowerCadence[1], 50, 600) : null;
   const pairedCadence = pairedPowerCadence ? metricInRange(pairedPowerCadence[2], 120, 230) : null;
+  const pairedCalories = overviewMetrics.match(/动态\s*[千干]\s*卡\s+总\s*[千干]\s*卡\s*数?\s+(\d{1,5})\s*(?:[千干]\s*卡|kcal)\s+(\d{1,5})(?:\s*(?:[千干]\s*卡|kcal|FF|F\b))?/i);
+  const activeCaloriesMatch = pairedCalories?.[1] ?? overviewMetrics.match(/动态\s*[千干]\s*卡\s*[:：]?\s*(\d{1,5})\s*(?:[千干]\s*卡|kcal)/i)?.[1];
+  const totalCaloriesMatch = pairedCalories?.[2] ?? overviewMetrics.match(/总\s*[千干]\s*卡\s*数?\s*[:：]?\s*(\d{1,5})\s*(?:[千干]\s*卡|kcal)/i)?.[1];
   const paceValue = extractPaceValue(normalized, paceSection);
   const result: RunOcrPatch = extractWeather(text);
   const locations = extractRunLocationEvidence(text);
@@ -683,21 +688,27 @@ export function extractRunDraftFromText(text: string, referenceDate = new Date()
   const cadence = pairedCadence ?? extractCadenceValue(overviewMetrics, cadenceSection);
   const power = pairedPower ?? labeledPower ?? metricInRange(powerSection, 50, 600);
   const effortScore = extractEffortScore(normalized);
+  const activeCalories = activeCaloriesMatch ? metricInRange(activeCaloriesMatch, 1, 20000) : null;
+  const totalCalories = totalCaloriesMatch ? metricInRange(totalCaloriesMatch, 1, 20000) : null;
   if (heartRate) result.avgHeartRateBpm = heartRate;
   if (cadence) result.avgCadenceSpm = cadence;
   if (power) result.avgPowerW = power;
   if (effortScore) result.effortScore = effortScore;
+  if (activeCalories) result.activeCaloriesKcal = activeCalories;
+  if (totalCalories) result.totalCaloriesKcal = totalCalories;
   return result;
 }
 
 export function buildOverviewMetricSupplement(originalText: string, recoveredText: string): string {
   const original = extractRunDraftFromText(originalText);
   const recovered = extractRunDraftFromText(recoveredText);
-  const metrics: Array<["avgPowerW" | "avgCadenceSpm" | "avgHeartRateBpm" | "avgPace", string, string]> = [
+  const metrics: Array<["avgPowerW" | "avgCadenceSpm" | "avgHeartRateBpm" | "avgPace" | "activeCaloriesKcal" | "totalCaloriesKcal", string, string]> = [
     ["avgPowerW", "平均功率", "瓦"],
     ["avgCadenceSpm", "平均步频", "步/分"],
     ["avgHeartRateBpm", "平均心率", "次/分"],
-    ["avgPace", "平均配速", "/公里"]
+    ["avgPace", "平均配速", "/公里"],
+    ["activeCaloriesKcal", "动态千卡", "千卡"],
+    ["totalCaloriesKcal", "总千卡数", "千卡"]
   ];
   return metrics.flatMap(([key, label, unit]) =>
     !original[key] && recovered[key] ? [`${label}\n${recovered[key]}${unit}`] : []

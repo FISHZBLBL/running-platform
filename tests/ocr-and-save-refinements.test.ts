@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { extractIndexedSplitEvidence, extractRunDraftFromText } from "../src/ocr";
 import { buildImportBatch } from "../src/ocrBatch";
+import { applyImportToDraft, buildRunPayloadFromDraft, draftFromRun, newRunDraft } from "../src/runDraft";
 import type { RunningRecord } from "../shared/types";
 
 const perf = vi.hoisted(() => ({
@@ -54,6 +55,7 @@ vi.mock("../netlify/functions/_shared/storage", () => ({
 }));
 
 import { saveRun, listRuns } from "../netlify/functions/_shared/data";
+import runsEndpoint from "../netlify/functions/runs";
 import runById from "../netlify/functions/run-by-id";
 import uploads from "../netlify/functions/uploads";
 
@@ -224,12 +226,12 @@ describe("complementary multi-screenshot split merging and clipping guards", () 
   };
 
   const expectedSplits = [
-    { distanceKm: "1", pace: "6:56", heartRateBpm: "153", powerW: "", cadenceSpm: "166" },
-    { distanceKm: "1", pace: "6:40", heartRateBpm: "175", powerW: "", cadenceSpm: "169" },
-    { distanceKm: "1", pace: "6:44", heartRateBpm: "186", powerW: "", cadenceSpm: "169" },
-    { distanceKm: "1", pace: "6:30", heartRateBpm: "193", powerW: "", cadenceSpm: "171" },
-    { distanceKm: "1", pace: "6:16", heartRateBpm: "199", powerW: "", cadenceSpm: "171" },
-    { kind: "tail", duration: "00:14", distanceKm: "", pace: "", heartRateBpm: "", powerW: "", cadenceSpm: "" }
+    { duration: "06:56", distanceKm: "1", pace: "6:56", heartRateBpm: "153", powerW: "", cadenceSpm: "166" },
+    { duration: "06:40", distanceKm: "1", pace: "6:40", heartRateBpm: "175", powerW: "", cadenceSpm: "169" },
+    { duration: "06:44", distanceKm: "1", pace: "6:44", heartRateBpm: "186", powerW: "", cadenceSpm: "169" },
+    { duration: "06:30", distanceKm: "1", pace: "6:30", heartRateBpm: "193", powerW: "", cadenceSpm: "171" },
+    { duration: "06:16", distanceKm: "1", pace: "6:16", heartRateBpm: "199", powerW: "", cadenceSpm: "171" },
+    { kind: "tail", duration: "00:14", distanceKm: "", pace: "8:31", heartRateBpm: "198", powerW: "", cadenceSpm: "129" }
   ];
 
   it("merges overview + left + right screens with exact metrics and zero conflicts", () => {
@@ -245,6 +247,8 @@ describe("complementary multi-screenshot split merging and clipping guards", () 
       avgCadenceSpm: "168",
       avgHeartRateBpm: "181",
       effortScore: "8",
+      activeCaloriesKcal: "513",
+      totalCaloriesKcal: "575",
       temperatureC: "0",
       humidityPct: "39",
       aqi: "47"
@@ -275,6 +279,137 @@ describe("complementary multi-screenshot split merging and clipping guards", () 
     expect(batch.splits).toHaveLength(5);
     expect(batch.splits[2]).toEqual({ distanceKm: "1", pace: "", heartRateBpm: "", powerW: "", cadenceSpm: "" });
     expect(batch.notes.some((n) => n.includes("第 3 段"))).toBe(true);
+  });
+
+  it("round-trips calories, effort, explicit split durations, and readable tail metrics across save, reload, and re-edit", async () => {
+    const initialDraft = newRunDraft();
+    initialDraft.id = "e2e-tail-run";
+    const merged = applyImportToDraft(initialDraft, [overview, leftSplit, rightSplit], {
+      editingRun: null,
+      editedDate: false,
+      locationLocked: false,
+      manualFields: new Set(),
+      referenceDate: ref
+    });
+    expect(merged.conflicts).toEqual([]);
+    expect(merged.draft.activeCaloriesKcal).toBe("513");
+    expect(merged.draft.totalCaloriesKcal).toBe("575");
+    expect(merged.draft.effortScore).toBe("8");
+    expect(merged.draft.splits[5]).toMatchObject({
+      kind: "tail",
+      distanceKm: "",
+      duration: "00:14",
+      pace: "8:31",
+      heartRateBpm: "198",
+      powerW: "",
+      cadenceSpm: "129"
+    });
+
+    const payload = buildRunPayloadFromDraft(merged.draft, {
+      editingRun: null,
+      locationLocked: false
+    });
+    const postRes = await runsEndpoint(new Request("https://audit.invalid/api/runs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://audit.invalid" },
+      body: JSON.stringify(payload)
+    }));
+    expect(postRes.status).toBe(201);
+
+    const getRes = await runById(new Request("https://audit.invalid/api/runs/e2e-tail-run"), {
+      params: { id: "e2e-tail-run" }
+    });
+    expect(getRes.status).toBe(200);
+    const loadedRun = (await getRes.json()).run as RunningRecord;
+    expect(loadedRun.activeCaloriesKcal).toBe(513);
+    expect(loadedRun.totalCaloriesKcal).toBe(575);
+    expect(loadedRun.effortScore).toBe(8);
+    expect(loadedRun.splits.slice(0, 5).map((s) => s.durationSec)).toEqual([416, 400, 404, 390, 376]);
+    expect(loadedRun.splits[5]).toEqual({
+      index: 6,
+      kind: "tail",
+      durationSec: 14,
+      distanceKm: 0,
+      paceSecPerKm: 511,
+      heartRateBpm: 198,
+      powerW: 0,
+      cadenceSpm: 129
+    });
+
+    // Re-open in draft, verify all values survive, edit a non-1km split duration/pace separately & tweak tail cadence
+    const reopened = draftFromRun(loadedRun);
+    expect(reopened.activeCaloriesKcal).toBe("513");
+    expect(reopened.totalCaloriesKcal).toBe("575");
+    expect(reopened.effortScore).toBe("8");
+    expect(reopened.splits[5]).toEqual({
+      kind: "tail",
+      duration: "0:14",
+      distanceKm: "",
+      pace: "8:31",
+      heartRateBpm: "198",
+      powerW: "",
+      cadenceSpm: "129"
+    });
+
+    reopened.notes = "重开复核";
+    reopened.splits[0] = { ...reopened.splits[0], distanceKm: "1.5", duration: "9:30", pace: "6:20" };
+    reopened.splits[5] = { ...reopened.splits[5], cadenceSpm: "130" };
+    const editedPayload = buildRunPayloadFromDraft(reopened, {
+      editingRun: loadedRun,
+      locationLocked: true
+    });
+    const putRes = await runById(new Request("https://audit.invalid/api/runs/e2e-tail-run", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Origin: "https://audit.invalid" },
+      body: JSON.stringify(editedPayload)
+    }), { params: { id: "e2e-tail-run" } });
+    expect(putRes.status).toBe(200);
+
+    const reloadedRes = await runById(new Request("https://audit.invalid/api/runs/e2e-tail-run"), {
+      params: { id: "e2e-tail-run" }
+    });
+    const reloaded = (await reloadedRes.json()).run as RunningRecord;
+    expect(reloaded.splits[0]).toMatchObject({ distanceKm: 1.5, durationSec: 570, paceSecPerKm: 380 });
+    expect(reloaded.splits[5]).toMatchObject({
+      kind: "tail",
+      distanceKm: 0,
+      durationSec: 14,
+      paceSecPerKm: 511,
+      heartRateBpm: 198,
+      powerW: 0,
+      cadenceSpm: 130
+    });
+    expect(reloaded.activeCaloriesKcal).toBe(513);
+    expect(reloaded.totalCaloriesKcal).toBe(575);
+    expect(reloaded.effortScore).toBe(8);
+  });
+
+  it("keeps legacy time-only tail splits compatible across reload and re-save", async () => {
+    const legacy = {
+      ...syntheticRun("legacy-tail"),
+      splits: [{ index: 1, kind: "tail" as const, durationSec: 9, distanceKm: 0, paceSecPerKm: 0, heartRateBpm: 0, powerW: 0, cadenceSpm: 0 }]
+    };
+    const draft = draftFromRun(legacy);
+    expect(draft.splits[0]).toEqual({
+      kind: "tail",
+      duration: "0:09",
+      distanceKm: "",
+      pace: "",
+      heartRateBpm: "",
+      powerW: "",
+      cadenceSpm: ""
+    });
+    const payload = buildRunPayloadFromDraft(draft, { editingRun: legacy, locationLocked: true });
+    expect(payload.splits[0]).toEqual({
+      index: 1,
+      kind: "tail",
+      durationSec: 9,
+      distanceKm: 0,
+      paceSecPerKm: 0,
+      heartRateBpm: 0,
+      powerW: 0,
+      cadenceSpm: 0
+    });
   });
 
   it("flags real conflicts between intact unclipped screens instead of silently picking one", () => {

@@ -977,8 +977,8 @@ input[type="datetime-local"] {
   align-items: center;
   display: grid;
   gap: 8px;
-  grid-template-columns: 28px repeat(5, minmax(86px, 1fr)) minmax(64px, auto);
-  min-width: 700px;
+  grid-template-columns: 28px repeat(6, minmax(76px, 1fr)) minmax(64px, auto);
+  min-width: 720px;
 }
 
 .split-row strong {
@@ -993,8 +993,12 @@ input[type="datetime-local"] {
 }
 
 .tail-split-row {
-  grid-template-columns: 56px minmax(120px, 220px) minmax(260px, 1fr) minmax(64px, auto);
-  min-width: 560px;
+  grid-template-columns: 56px repeat(5, minmax(78px, 1fr)) minmax(64px, auto);
+  min-width: 620px;
+}
+
+.tail-split-row .tail-split-note {
+  grid-column: 1 / -1;
 }
 
 .tail-split-note {

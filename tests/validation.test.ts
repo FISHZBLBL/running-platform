@@ -87,8 +87,8 @@ describe("validation", () => {
     expect(run.localDate).toBe("2026-07-14");
   });
 
-  it("accepts a time-only tail split without requiring pace or sensor metrics", () => {
-    const run = validateRunPayload({
+  it("accepts a time-only tail split and preserves readable optional tail metrics without inventing distance", () => {
+    const base = {
       id: "tail-split-run",
       dateTime: "2026-07-16T14:07:00.000Z",
       distanceKm: 5.01,
@@ -99,20 +99,18 @@ describe("validation", () => {
       avgHeartRateBpm: 174,
       weather: {},
       notes: "",
-      screenshotKeys: [],
+      screenshotKeys: []
+    };
+    const timeOnly = validateRunPayload({
+      ...base,
       splits: [{
         index: 6,
         kind: "tail",
         durationSec: 3,
-        distanceKm: 999,
-        paceSecPerKm: 999,
-        heartRateBpm: 999,
-        powerW: 999,
-        cadenceSpm: 999
+        distanceKm: 999
       }]
     });
-
-    expect(run.splits).toEqual([{
+    expect(timeOnly.splits).toEqual([{
       index: 6,
       kind: "tail",
       durationSec: 3,
@@ -122,6 +120,61 @@ describe("validation", () => {
       powerW: 0,
       cadenceSpm: 0
     }]);
+
+    const withMetrics = validateRunPayload({
+      ...base,
+      activeCaloriesKcal: 513,
+      totalCaloriesKcal: 575,
+      splits: [
+        {
+          index: 1,
+          durationSec: 480,
+          distanceKm: 1.2,
+          paceSecPerKm: 400,
+          heartRateBpm: 155,
+          powerW: 0,
+          cadenceSpm: 168
+        },
+        {
+          index: 6,
+          kind: "tail",
+          durationSec: 14,
+          distanceKm: 0.02,
+          paceSecPerKm: 511,
+          heartRateBpm: 198,
+          powerW: 0,
+          cadenceSpm: 129
+        }
+      ]
+    });
+    expect(withMetrics.activeCaloriesKcal).toBe(513);
+    expect(withMetrics.totalCaloriesKcal).toBe(575);
+    expect(withMetrics.splits).toEqual([
+      {
+        index: 1,
+        durationSec: 480,
+        distanceKm: 1.2,
+        paceSecPerKm: 400,
+        heartRateBpm: 155,
+        powerW: 0,
+        cadenceSpm: 168
+      },
+      {
+        index: 6,
+        kind: "tail",
+        durationSec: 14,
+        distanceKm: 0,
+        paceSecPerKm: 511,
+        heartRateBpm: 198,
+        powerW: 0,
+        cadenceSpm: 129
+      }
+    ]);
+    expect(() => validateRunPayload({
+      ...base,
+      splits: [{ index: 6, kind: "tail", durationSec: 14, heartRateBpm: 999 }]
+    })).toThrow(/split\.heartRateBpm/);
+    expect(() => validateRunPayload({ ...base, activeCaloriesKcal: 25000 })).toThrow(/activeCaloriesKcal/);
   });
 
   it("normalizes a runner profile", () => {

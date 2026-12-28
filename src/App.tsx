@@ -21,9 +21,28 @@ import {
   type SplitDraft,
   type SplitMetricField
 } from "./ocr";
+import {
+  applyImportToDraft,
+  buildRunPayloadFromDraft,
+  buildSplitsFromDraft,
+  createLocalId,
+  draftFromRun,
+  emptySplit,
+  emptyTailSplit,
+  formatDuration,
+  formatPace,
+  localDateTime,
+  newRunDraft,
+  normalizeClockInput,
+  parseDuration,
+  parseNumber,
+  parsePace,
+  validateRunDraftForSave,
+  type RunDraft
+} from "./runDraft";
 import { applyRunLocationEvidence, extractRunLocationEvidence, runLocationLabel } from "@shared/runLocation";
 import { buildPrediction, buildPredictionBacktest } from "@shared/predictions";
-import { buildWeekSummary, calendarDateFromDateTime, findLikelyDuplicate, resolveRunTime, runInputMinute, runLocalDate, runLocalMonth } from "@shared/runDates";
+import { buildWeekSummary, calendarDateFromDateTime, findLikelyDuplicate, resolveRunTime, runLocalDate, runLocalMonth } from "@shared/runDates";
 import { normalizeTailDurationInput } from "@shared/timeInputs";
 import { TRAINING_PLAN_SYSTEM_GUIDANCE } from "@shared/aiPrompts";
 import type {
@@ -62,28 +81,6 @@ type HistoryMonth = {
   month: string;
   runs: RunningRecord[];
   weights: WeightRecord[];
-};
-
-type RunDraft = {
-  id: string;
-  dateTime: string;
-  shoeId: string;
-  runLocation: string;
-  distanceKm: string;
-  duration: string;
-  avgPace: string;
-  avgPowerW: string;
-  avgCadenceSpm: string;
-  avgHeartRateBpm: string;
-  effortScore: string;
-  performanceType: "" | "race" | "time-trial";
-  elevationGainM: string;
-  temperatureC: string;
-  humidityPct: string;
-  aqi: string;
-  notes: string;
-  splits: SplitDraft[];
-  screenshotKeys: string[];
 };
 
 type RunnerProfileDraft = {
@@ -135,171 +132,6 @@ declare global {
       detect(source: ImageBitmapSource): Promise<TextDetectionResult[]>;
     };
   }
-}
-
-const emptySplit: SplitDraft = {
-  distanceKm: "1",
-  pace: "",
-  heartRateBpm: "",
-  powerW: "",
-  cadenceSpm: ""
-};
-
-const emptyTailSplit: SplitDraft = {
-  kind: "tail",
-  duration: "",
-  distanceKm: "",
-  pace: "",
-  heartRateBpm: "",
-  powerW: "",
-  cadenceSpm: ""
-};
-
-function createLocalId(): string {
-  if (crypto.randomUUID) {
-    return crypto.randomUUID();
-  }
-  return `local-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
-function localDateTime(): string {
-  const now = new Date();
-  now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
-  return now.toISOString().slice(0, 16);
-}
-
-function newRunDraft(): RunDraft {
-  return {
-    id: createLocalId(),
-    dateTime: localDateTime(),
-    shoeId: "",
-    runLocation: "",
-    distanceKm: "",
-    duration: "",
-    avgPace: "",
-    avgPowerW: "",
-    avgCadenceSpm: "",
-    avgHeartRateBpm: "",
-    effortScore: "",
-    performanceType: "",
-    elevationGainM: "",
-    temperatureC: "",
-    humidityPct: "",
-    aqi: "",
-    notes: "",
-    splits: [],
-    screenshotKeys: []
-  };
-}
-
-function draftFromRun(run: RunningRecord): RunDraft {
-  return {
-    id: run.id,
-    dateTime: runInputMinute(run.dateTime),
-    shoeId: run.shoeId ?? "",
-    runLocation: run.runLocation ?? "",
-    distanceKm: String(run.distanceKm),
-    duration: formatDuration(run.durationSec),
-    avgPace: formatPace(run.avgPaceSecPerKm),
-    avgPowerW: run.avgPowerW > 0 ? String(run.avgPowerW) : "",
-    avgCadenceSpm: String(run.avgCadenceSpm),
-    avgHeartRateBpm: String(run.avgHeartRateBpm),
-    effortScore: run.effortScore === null || run.effortScore === undefined ? "" : String(run.effortScore),
-    performanceType: run.performanceType ?? "",
-    elevationGainM: run.elevationGainM === null || run.elevationGainM === undefined ? "" : String(run.elevationGainM),
-    temperatureC: run.weather.temperatureC === null ? "" : String(run.weather.temperatureC),
-    humidityPct: run.weather.humidityPct === null ? "" : String(run.weather.humidityPct),
-    aqi: run.weather.aqi === null ? "" : String(run.weather.aqi),
-    notes: run.notes ?? "",
-    splits: run.splits.map((split) => split.kind === "tail"
-      ? {
-          kind: "tail",
-          duration: formatDuration(split.durationSec ?? 0),
-          distanceKm: "",
-          pace: "",
-          heartRateBpm: "",
-          powerW: "",
-          cadenceSpm: ""
-        }
-      : {
-          distanceKm: String(split.distanceKm),
-          pace: formatPace(split.paceSecPerKm),
-          heartRateBpm: String(split.heartRateBpm),
-          powerW: split.powerW > 0 ? String(split.powerW) : "",
-          cadenceSpm: String(split.cadenceSpm)
-        }),
-    screenshotKeys: run.screenshotKeys
-  };
-}
-
-function parseNumber(value: string, fallback = 0): number {
-  const trimmed = value.trim();
-  if (!trimmed) return fallback;
-  const numberValue = Number(trimmed);
-  return Number.isFinite(numberValue) ? numberValue : fallback;
-}
-
-function parseDuration(value: string): number {
-  const parts = value
-    .trim()
-    .split(":")
-    .map((part) => Number(part));
-  if (parts.some((part) => !Number.isFinite(part))) {
-    return Number(value) * 60;
-  }
-  if (parts.length === 3) {
-    return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  }
-  if (parts.length === 2) {
-    return parts[0] * 60 + parts[1];
-  }
-  return parts[0] * 60;
-}
-
-function parsePace(value: string): number {
-  const parts = value
-    .trim()
-    .split(":")
-    .map((part) => Number(part));
-  if (parts.length === 2 && parts.every((part) => Number.isFinite(part))) {
-    return parts[0] * 60 + parts[1];
-  }
-  return parseNumber(value, 0);
-}
-
-function normalizeClockInput(value: string): string {
-  const compact = value.trim().replace(/\s/g, "");
-  if (!compact || compact.includes(":") || !/^\d+$/.test(compact) || compact.length <= 2) {
-    return value.trim();
-  }
-  if (compact.length <= 4) {
-    return `${compact.slice(0, -2)}:${compact.slice(-2)}`;
-  }
-  if (compact.length <= 6) {
-    return `${compact.slice(0, -4)}:${compact.slice(-4, -2)}:${compact.slice(-2)}`;
-  }
-  return value.trim();
-}
-
-function formatPace(seconds: number): string {
-  if (!Number.isFinite(seconds)) return "-";
-  const rounded = Math.round(seconds);
-  const minutes = Math.floor(rounded / 60);
-  const rest = (rounded % 60)
-    .toString()
-    .padStart(2, "0");
-  return `${minutes}:${rest}`;
-}
-
-function formatDuration(seconds: number): string {
-  if (!Number.isFinite(seconds)) return "-";
-  const roundedSeconds = Math.round(seconds);
-  const hours = Math.floor(roundedSeconds / 3600);
-  const minutes = Math.floor((roundedSeconds % 3600) / 60);
-  const rest = roundedSeconds % 60;
-  return hours > 0
-    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`
-    : `${minutes}:${String(rest).padStart(2, "0")}`;
 }
 
 function predictionErrorLabel(errorSec: number, actualFinishSec: number): string {
@@ -657,7 +489,8 @@ async function createOverviewMetricCanvases(file: File, text: string): Promise<H
   const needsCadence = !patch.avgCadenceSpm;
   const needsHeartRate = !patch.avgHeartRateBpm;
   const needsPace = !patch.avgPace;
-  if (!needsPower && !needsCadence && !needsHeartRate && !needsPace) return [];
+  const needsCalories = !patch.activeCaloriesKcal || !patch.totalCaloriesKcal;
+  if (!needsPower && !needsCadence && !needsHeartRate && !needsPace && !needsCalories) return [];
   if (!/体能训练时间|训练时间|动态[干千]卡|总[干千]卡/.test(text)) return [];
 
   const bitmap = await createImageBitmap(file);
@@ -680,7 +513,8 @@ async function createOverviewMetricCanvases(file: File, text: string): Promise<H
       const powerColor = needsPower && g > 130 && r > 55 && g > r * 1.15 && g > b * 1.5;
       const cadenceColor = (needsCadence || needsPace) && g > 110 && b > 90 && r < 120 && g > r * 1.4 && b > r * 1.4;
       const heartRateColor = needsHeartRate && r > 150 && g > 35 && g < 125 && b < 100;
-      if (powerColor || cadenceColor || heartRateColor) coloredPixels += 1;
+      const calorieColor = needsCalories && r > 170 && g < 95 && b > 40 && r > g * 2;
+      if (powerColor || cadenceColor || heartRateColor || calorieColor) coloredPixels += 1;
     }
     if (coloredPixels > source.width * 0.01) activeRows.push(y);
   }
@@ -3396,53 +3230,17 @@ function RunForm({
     setBusy(true);
     setMessage("");
     try {
-      const durationSec = parseDuration(draft.duration);
-      const distanceKm = parseNumber(draft.distanceKm);
-      if (!Number.isFinite(distanceKm) || distanceKm < 0.01 || !Number.isFinite(durationSec) || durationSec <= 0) {
-        throw new Error("请填写大于 0 的距离和总用时。");
-      }
-      if (!Number.isFinite(Number(draft.avgHeartRateBpm)) || Number(draft.avgHeartRateBpm) < 1 ||
-          !Number.isFinite(Number(draft.avgCadenceSpm)) || Number(draft.avgCadenceSpm) < 1) {
-        setMobileSections((current) => ({ ...current, performance: true }));
-        throw new Error("请在跑步表现中填写平均心率和平均步频（均需大于 0）。");
-      }
-      if (draft.effortScore.trim()) {
-        const score = Number(draft.effortScore);
-        if (!Number.isInteger(score) || score < 1 || score > 10) {
-          setMobileSections((current) => ({ ...current, performance: true }));
-          throw new Error("耗能评分需为 1–10 的整数，或留空。");
-        }
-      }
-      if (draft.elevationGainM.trim()) {
-        const elevation = Number(draft.elevationGainM);
-        if (!Number.isFinite(elevation) || elevation < 0) {
-          setMobileSections((current) => ({ ...current, performance: true }));
-          throw new Error("累计爬升需为大于或等于 0 的数字，或留空。");
-        }
-      }
-      if (draft.temperatureC.trim()) {
-        const temp = Number(draft.temperatureC);
-        if (!Number.isFinite(temp) || temp < -80 || temp > 65) {
-          setMobileSections((current) => ({ ...current, environment: true }));
-          throw new Error("气温需在 -80℃ 至 65℃ 之间，或留空。");
-        }
-      }
-      if (draft.humidityPct.trim()) {
-        const humidity = Number(draft.humidityPct);
-        if (!Number.isFinite(humidity) || humidity < 0 || humidity > 100) {
-          setMobileSections((current) => ({ ...current, environment: true }));
-          throw new Error("湿度需在 0% 至 100% 之间，或留空。");
-        }
-      }
-      if (draft.aqi.trim()) {
-        const aqi = Number(draft.aqi);
-        if (!Number.isFinite(aqi) || aqi < 0 || aqi > 1000) {
-          setMobileSections((current) => ({ ...current, environment: true }));
-          throw new Error("AQI 需在 0 至 1000 之间，或留空。");
-        }
+      let distanceKm: number;
+      let durationSec: number;
+      try {
+        ({ distanceKm, durationSec } = validateRunDraftForSave(draft));
+      } catch (validationError) {
+        const section = (validationError as { section?: "performance" | "environment" }).section;
+        if (section) setMobileSections((current) => ({ ...current, [section]: true }));
+        throw validationError;
       }
       // Check before uploading: cancelling a suspected duplicate must not leave orphan images.
-      const { dateTime, localDate } = resolveRunTime(draft.dateTime, editingRun);
+      const { dateTime } = resolveRunTime(draft.dateTime, editingRun);
       const duplicate = findLikelyDuplicate(runs, { id: draft.id, dateTime, distanceKm, durationSec });
       if (duplicate && !window.confirm(
         `已有一条开始时间、距离和用时相同的记录：${runLocalDate(duplicate)}，${duplicate.distanceKm.toFixed(2)} km，${formatDuration(duplicate.durationSec)}。确认仍要保存吗？`
@@ -3450,30 +3248,8 @@ function RunForm({
         setMessage("已取消保存，输入和截图已保留，请先核对历史记录。");
         return;
       }
-      for (const [index, split] of draft.splits.entries()) {
-        if (split.kind === "tail") {
-          if (!(parseDuration(split.duration ?? "") > 0)) {
-            throw new Error(`请补齐第 ${index + 1} 段尾段的有效时间，或删除后再保存。`);
-          }
-          continue;
-        }
-        const splitDist = parseNumber(split.distanceKm, Number.NaN);
-        const splitHr = parseNumber(split.heartRateBpm, Number.NaN);
-        const splitCadence = parseNumber(split.cadenceSpm, Number.NaN);
-        const splitPower = split.powerW.trim() ? parseNumber(split.powerW, Number.NaN) : 0;
-        if (!Number.isFinite(splitDist) || splitDist < 0.01) {
-          throw new Error(`请填写第 ${index + 1} 段的有效距离（≥ 0.01 km）。`);
-        }
-        if (!split.pace || !(parsePace(split.pace) > 0)) {
-          throw new Error(`请补齐第 ${index + 1} 段的有效配速。`);
-        }
-        if (!Number.isFinite(splitHr) || splitHr < 1 || !Number.isFinite(splitCadence) || splitCadence < 1) {
-          throw new Error(`请补齐第 ${index + 1} 段的心率和步频（均需大于 0）。`);
-        }
-        if (!Number.isFinite(splitPower) || splitPower < 0) {
-          throw new Error(`第 ${index + 1} 段的功率需为大于或等于 0 的数字，或留空。`);
-        }
-      }
+      // Validate splits before uploading so invalid splits never create orphan screenshots.
+      buildSplitsFromDraft(draft.splits);
       let uploadedKeys: string[] = [];
       if (files.length > 0 && attachImages && !attachmentLimit) {
         const signature = `${draft.id}|${files.map((file) => `${file.name}:${file.size}:${file.lastModified}:${file.type}`).join(";")}`;
@@ -3486,52 +3262,11 @@ function RunForm({
           uploadedBatchRef.current = { signature, keys: uploadedKeys };
         }
       }
-      const splits: RunSplit[] = draft.splits.map((split, index) => split.kind === "tail"
-        ? {
-            index: index + 1,
-            kind: "tail",
-            durationSec: parseDuration(split.duration ?? ""),
-            distanceKm: 0,
-            paceSecPerKm: 0,
-            heartRateBpm: 0,
-            powerW: 0,
-            cadenceSpm: 0
-          }
-        : {
-            index: index + 1,
-            distanceKm: parseNumber(split.distanceKm, 1),
-            paceSecPerKm: parsePace(split.pace),
-            heartRateBpm: parseNumber(split.heartRateBpm),
-            powerW: parseNumber(split.powerW),
-            cadenceSpm: parseNumber(split.cadenceSpm)
-          });
-      const payload: RunningRecord = {
-        id: draft.id,
-        dateTime,
-        localDate,
-        shoeId: draft.shoeId || null,
-        distanceKm,
-        durationSec,
-        avgPaceSecPerKm: draft.avgPace ? parsePace(draft.avgPace) : durationSec / distanceKm,
-        avgPowerW: parseNumber(draft.avgPowerW),
-        avgCadenceSpm: parseNumber(draft.avgCadenceSpm),
-        avgHeartRateBpm: parseNumber(draft.avgHeartRateBpm),
-        effortScore: draft.effortScore ? parseNumber(draft.effortScore) : null,
-        effortSource: draft.effortScore ? (editingRun?.effortSource ?? "apple-watch") : null,
-        performanceType: draft.performanceType || null,
-        ...(draft.runLocation === "indoor" || draft.runLocation === "outdoor" ? { runLocation: draft.runLocation } : locationLocked.current ? { runLocation: null } : {}),
-        elevationGainM: draft.elevationGainM ? parseNumber(draft.elevationGainM) : null,
-        weather: {
-          temperatureC: draft.temperatureC ? parseNumber(draft.temperatureC) : null,
-          humidityPct: draft.humidityPct ? parseNumber(draft.humidityPct) : null,
-          aqi: draft.aqi ? parseNumber(draft.aqi) : null
-        },
-        notes: draft.notes,
-        splits,
-        screenshotKeys: [...draft.screenshotKeys, ...uploadedKeys],
-        createdAt: editingRun?.createdAt ?? new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      };
+      const payload = buildRunPayloadFromDraft(draft, {
+        editingRun,
+        locationLocked: locationLocked.current,
+        uploadedKeys
+      });
       setSaveStage("saving");
       let savedRun: RunningRecord;
       if (editingRun) {
@@ -3556,72 +3291,21 @@ function RunForm({
   }
 
   function applyRecognition(pages: ScreenshotPage[]) {
-    const current = draftRef.current;
-    const result = buildImportBatch(pages, current.distanceKm);
-    const issues = result.conflicts.filter(i => !(locationLocked.current && i.path === "runLocation")).map(i => ({ ...i, choices: [...i.choices] }));
-    // A populated draft is not disposable. Manual entries and stored records always participate in review.
-    const out: RunDraft = { ...current, splits: current.splits.map(s=>({...s})) };
-    const labels:Record<string,string> = {dateTime:"开始时间",distanceKm:"距离",duration:"用时",avgPace:"平均配速",runLocation:"跑步类型",
-      avgPowerW:"平均功率",avgCadenceSpm:"平均步频",avgHeartRateBpm:"平均心率",elevationGainM:"爬升",
-      effortScore:"耗能评分",temperatureC:"气温",humidityPct:"湿度",aqi:"空气质量",pace:"配速",heartRateBpm:"心率",powerW:"功率",cadenceSpm:"步频"};
-    const assign = (path:string, old:string, incoming:string) => {
-      if (manualFields.current.has(path) && old) {
-        const conflictIndex = issues.findIndex((item) => item.path === path);
-        if (conflictIndex >= 0) issues.splice(conflictIndex, 1);
-        return old;
-      }
-      if (!incoming) return old;
-      const same = old === incoming || (/^\d+:\d\d(?::\d\d)?$/.test(old) && old.replace(/^0+(?=\d)/,"")===incoming.replace(/^0+(?=\d)/,""))
-        || (/^-?\d+(\.\d+)?$/.test(old) && Number(old) === Number(incoming));
-      if (!old || same) return incoming;
-      const [first,field] = path.split(":");
-      if (!issues.some(i=>i.path===path)) issues.push({path,label:field ? `第 ${first} 段 · ${labels[field] ?? field}` : (labels[path]??path),
-        choices:[{value:old,source:"当前表单"},{value:incoming,source:"此次截图"}]});
-      return old;
-    };
-    if (!result.blocked) {
-      for (const [key,value] of Object.entries(result.patch)) {
-        if (key === "runLocation") {
-          if (!locationLocked.current && out.runLocation && value && out.runLocation !== value) {
-            assign(key, out.runLocation, value);
-          } else {
-            out.runLocation = applyRunLocationEvidence(out.runLocation, value, locationLocked.current);
-          }
-          continue;
-        }
-        const k=key as keyof typeof result.patch;
-        out[k] = assign(key, k==="dateTime" && !editingRun && !editedDate.current ? "" : out[k],value ?? "");
-      }
-      if (result.patch.dateTime) editedDate.current=true;
-      // Do not attach the wrong workout's splits while its overview identity is unresolved.
-      if (result.splits.length && issues.some(i=>i.path==="dateTime" || i.path==="distanceKm")) {
-        result.notes.push("距离或开始时间与表单不同，暂不合并分段。请核对记录后按“重新核对”再合并。");
-      } else if (result.splits.length) {
-        result.splits.forEach((split, i) => {
-          const prior = out.splits[i];
-          if (!prior) {
-            const tailIdx = out.splits.findIndex((item) => item.kind === "tail");
-            if (split.kind !== "tail" && tailIdx >= 0) out.splits.splice(tailIdx, 0, { ...split });
-            else out.splits.push({ ...split });
-            return;
-          }
-          if (prior.kind !== split.kind) {
-            result.notes.push(`第 ${i+1} 段和已有分段类型不同，已保留表单原值，请手动核对。`); return;
-          }
-          const merged = { ...prior };
-          for (const k of ["duration","distanceKm","pace","heartRateBpm","powerW","cadenceSpm"] as const) {
-            if (split[k]) merged[k] = assign(`${i+1}:${k}`, prior[k] ?? "", split[k]!);
-          }
-          out.splits[i] = merged;
-        });
-      }
-      setDraft(out);
-      if (result.patch.temperatureC!==undefined || result.patch.humidityPct!==undefined || result.patch.aqi!==undefined
-        || issues.some(i=>["temperatureC","humidityPct","aqi"].includes(i.path))) {
-        setMobileSections(s=>({...s,environment:true}));
+    const merged = applyImportToDraft(draftRef.current, pages, {
+      editingRun,
+      editedDate: editedDate.current,
+      locationLocked: locationLocked.current,
+      manualFields: manualFields.current
+    });
+    if (!merged.report.blocked) {
+      if (merged.hasDateTime) editedDate.current = true;
+      setDraft(merged.draft);
+      if (merged.openEnvironment) {
+        setMobileSections((s) => ({ ...s, environment: true }));
       }
     }
-    setImportReport(result); setImportConflicts(issues);
+    setImportReport(merged.report);
+    setImportConflicts(merged.conflicts);
     setMessage("");
   }
 
@@ -3799,6 +3483,26 @@ function RunForm({
               />
             </label>
             <label>
+              动态千卡 kcal（可选）
+              <input
+                type="text"
+                value={draft.activeCaloriesKcal}
+                onChange={(event) => setField("activeCaloriesKcal", event.target.value)}
+                inputMode="numeric"
+                placeholder="例如 513"
+              />
+            </label>
+            <label>
+              总千卡 kcal（可选）
+              <input
+                type="text"
+                value={draft.totalCaloriesKcal}
+                onChange={(event) => setField("totalCaloriesKcal", event.target.value)}
+                inputMode="numeric"
+                placeholder="例如 575"
+              />
+            </label>
+            <label>
               成绩性质
               <select value={draft.performanceType} onChange={(event) => setField("performanceType", event.target.value as RunDraft["performanceType"])}>
                 <option value="">普通跑步</option>
@@ -3878,15 +3582,56 @@ function RunForm({
                   inputMode="numeric"
                   placeholder="时间"
                 />
-                <span className="tail-split-note">仅记录时间，不填写配速、心率、功率和步频</span>
+                <input
+                  aria-label="尾段配速"
+                  className={splitNeedsReview(index, "pace") ? "ocr-review-field" : undefined}
+                  value={split.pace}
+                  onChange={(event) => setSplit(index, "pace", event.target.value)}
+                  onBlur={(event) => setSplit(index, "pace", normalizeClockInput(event.target.value))}
+                  inputMode="numeric"
+                  placeholder="配速（可选）"
+                />
+                <input
+                  aria-label="尾段心率"
+                  className={splitNeedsReview(index, "heartRateBpm") ? "ocr-review-field" : undefined}
+                  value={split.heartRateBpm}
+                  onChange={(event) => setSplit(index, "heartRateBpm", event.target.value)}
+                  inputMode="numeric"
+                  placeholder="心率（可选）"
+                />
+                <input
+                  aria-label="尾段功率"
+                  className={splitNeedsReview(index, "powerW") ? "ocr-review-field" : undefined}
+                  value={split.powerW}
+                  onChange={(event) => setSplit(index, "powerW", event.target.value)}
+                  inputMode="numeric"
+                  placeholder="功率（可选）"
+                />
+                <input
+                  aria-label="尾段步频"
+                  className={splitNeedsReview(index, "cadenceSpm") ? "ocr-review-field" : undefined}
+                  value={split.cadenceSpm}
+                  onChange={(event) => setSplit(index, "cadenceSpm", event.target.value)}
+                  inputMode="numeric"
+                  placeholder="步频（可选）"
+                />
                 <button type="button" className="ghost-button small-button danger-button split-delete-button" onClick={() => removeSplit(index)}>
                   删除
                 </button>
+                <span className="tail-split-note">不足 1 km，不估算距离；配速、心率、功率和步频按截图可选保留</span>
               </div>
             ) : (
               <div className="split-row" key={index}>
                 <strong>{index + 1}</strong>
                 <input value={split.distanceKm} onChange={(event) => setSplit(index, "distanceKm", event.target.value)} inputMode="decimal" placeholder="km" />
+                <input
+                  aria-label={`第 ${index + 1} 段时长`}
+                  value={split.duration ?? ""}
+                  onChange={(event) => setSplit(index, "duration", event.target.value)}
+                  onBlur={(event) => setSplit(index, "duration", normalizeClockInput(event.target.value))}
+                  inputMode="numeric"
+                  placeholder="时长（可选）"
+                />
                 <input
                   className={splitNeedsReview(index, "pace") ? "ocr-review-field" : undefined}
                   value={split.pace}
@@ -4296,7 +4041,7 @@ function WeeklyHistory({selectedRun,onSelectRun,runs,weights,onRun,onWeight,onDe
  <nav className="c1-segments" aria-label="记录类型">{([["all","全部"],["run","跑步"],["weight","体重"]] as const).map(([k,label])=><button type="button" key={k} aria-pressed={filter===k} onClick={()=>setFilter(k)}>{label}</button>)}</nav>
  <div className="c1-period c1-record-period"><button type="button" aria-label="上一周" onClick={()=>move(-1)}><ChevronLeft/></button><button type="button" className="c1-date" onClick={()=>setDay(null)} aria-label="查看整周">{short(start)} – {short(end)}</button><button type="button" aria-label="下一周" onClick={()=>move(1)} disabled={!offset}><ChevronRight/></button></div>
  <div className="c1-weekstrip" aria-label="筛选日期">{week.days.map((d,i)=><button type="button" key={d.date} className={d.date===today?"today":""} aria-pressed={d.date===day} onClick={()=>setDay(prev=>prev===d.date?null:d.date)}><span>周{"一二三四五六日"[i]}</span><b>{Number(d.date.slice(-2))}</b><span className="c1-day-dots" aria-hidden="true">{filter!=="weight"&&runDateSet.has(d.date)&&<i className="run-dot"/>}{filter!=="run"&&weightDateSet.has(d.date)&&<i className="weight-dot"/>}</span></button>)}</div>
- <div className="c1-week-records">{dates.map(d=>{const rr=filter==="weight"?[]:runs.filter(r=>runLocalDate(r)===d);const ww=filter==="run"?[]:weights.filter(w=>w.date===d);return rr.length+ww.length===0?null:<section key={d}><h3>{short(d)} <small>周{"一二三四五六日"[week.days.findIndex(x=>x.date===d)]}</small></h3>{rr.map(r=><Fragment key={r.id}><button type="button" className="c1-record-row run" id={"record-row-"+r.id} key={r.id} onClick={()=>onSelectRun(selectedRun===r.id?null:r.id)} aria-expanded={selectedRun===r.id}><Activity size={29}/><span><b>{r.runLocation ? runLocationLabel(r.runLocation) : "跑步"}</b><small>{r.distanceKm.toFixed(1)} km · {formatDuration(r.durationSec)} · {formatPace(r.avgPaceSecPerKm)}/km</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedRun===r.id && <div className="fitness-record-detail"><span>平均心率 <b>{r.avgHeartRateBpm} bpm</b></span><span>平均步频 <b>{r.avgCadenceSpm} spm</b></span><span>平均功率 <b>{r.avgPowerW} W</b></span><span>气温 <b>{r.weather?.temperatureC??"—"} °C</b></span><div className="fitness-record-detail-actions"><button className="ghost-button" type="button" onClick={()=>onRun(r)}>编辑记录</button><button className="ghost-button danger-button" type="button" disabled={deleting} onClick={()=>onDeleteRun(r)}>删除记录</button></div></div>}</Fragment>)}{ww.map(w=><Fragment key={w.date}><button type="button" className="c1-record-row weight" key={w.date} onClick={()=>setSelectedWeight(selectedWeight===w.date?null:w.date)} aria-expanded={selectedWeight===w.date}><Scale size={28}/><span><b>体重</b><small>{w.weightKg.toFixed(1)} kg</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedWeight===w.date&&<div className="fitness-record-detail"><div className="fitness-record-detail-actions"><button type="button" className="ghost-button" onClick={()=>onWeight(w)}>编辑体重</button><button type="button" className="ghost-button danger-button" disabled={deleting} onClick={()=>onDeleteWeight(w)}>删除体重</button></div></div>}</Fragment>)}</section>})}{!count&&<p className="c1-empty">所选日期没有记录</p>}</div>
+ <div className="c1-week-records">{dates.map(d=>{const rr=filter==="weight"?[]:runs.filter(r=>runLocalDate(r)===d);const ww=filter==="run"?[]:weights.filter(w=>w.date===d);return rr.length+ww.length===0?null:<section key={d}><h3>{short(d)} <small>周{"一二三四五六日"[week.days.findIndex(x=>x.date===d)]}</small></h3>{rr.map(r=><Fragment key={r.id}><button type="button" className="c1-record-row run" id={"record-row-"+r.id} key={r.id} onClick={()=>onSelectRun(selectedRun===r.id?null:r.id)} aria-expanded={selectedRun===r.id}><Activity size={29}/><span><b>{r.runLocation ? runLocationLabel(r.runLocation) : "跑步"}</b><small>{r.distanceKm.toFixed(1)} km · {formatDuration(r.durationSec)} · {formatPace(r.avgPaceSecPerKm)}/km</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedRun===r.id && <div className="fitness-record-detail"><span>平均心率 <b>{r.avgHeartRateBpm} bpm</b></span><span>平均步频 <b>{r.avgCadenceSpm} spm</b></span><span>平均功率 <b>{r.avgPowerW} W</b></span><span>气温 <b>{r.weather?.temperatureC??"—"} °C</b></span>{(r.activeCaloriesKcal != null || r.totalCaloriesKcal != null) && <span>动态/总千卡 <b>{r.activeCaloriesKcal ?? "—"} / {r.totalCaloriesKcal ?? "—"} kcal</b></span>}<div className="fitness-record-detail-actions"><button className="ghost-button" type="button" onClick={()=>onRun(r)}>编辑记录</button><button className="ghost-button danger-button" type="button" disabled={deleting} onClick={()=>onDeleteRun(r)}>删除记录</button></div></div>}</Fragment>)}{ww.map(w=><Fragment key={w.date}><button type="button" className="c1-record-row weight" key={w.date} onClick={()=>setSelectedWeight(selectedWeight===w.date?null:w.date)} aria-expanded={selectedWeight===w.date}><Scale size={28}/><span><b>体重</b><small>{w.weightKg.toFixed(1)} kg</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedWeight===w.date&&<div className="fitness-record-detail"><div className="fitness-record-detail-actions"><button type="button" className="ghost-button" onClick={()=>onWeight(w)}>编辑体重</button><button type="button" className="ghost-button danger-button" disabled={deleting} onClick={()=>onDeleteWeight(w)}>删除体重</button></div></div>}</Fragment>)}</section>})}{!count&&<p className="c1-empty">所选日期没有记录</p>}</div>
  </section>
 }
 

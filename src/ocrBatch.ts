@@ -63,13 +63,15 @@ const overviewLabels: Record<keyof RunOcrPatch, string> = {
   avgHeartRateBpm: "平均心率",
   elevationGainM: "爬升高度",
   effortScore: "耗能评分",
+  activeCaloriesKcal: "动态千卡",
+  totalCaloriesKcal: "总千卡",
   temperatureC: "气温",
   humidityPct: "湿度",
   aqi: "AQI"
 };
 
 const weatherKeys = new Set<keyof RunOcrPatch>(["temperatureC", "humidityPct", "aqi"]);
-const supplementKeys = new Set<keyof RunOcrPatch>(["avgPace", "avgPowerW", "avgCadenceSpm", "avgHeartRateBpm", "effortScore"]);
+const supplementKeys = new Set<keyof RunOcrPatch>(["avgPace", "avgPowerW", "avgCadenceSpm", "avgHeartRateBpm", "effortScore", "activeCaloriesKcal", "totalCaloriesKcal"]);
 
 const splitLabels: Record<string, string> = {
   pace: "配速",
@@ -123,6 +125,8 @@ function normalizeField(path: string, value: string): string | null {
     case "powerW": return numberRange(value, 0, 2000);
     case "elevationGainM": return numberRange(value, 0, 30000);
     case "effortScore": return numberRange(value, 1, 10);
+    case "activeCaloriesKcal":
+    case "totalCaloriesKcal": return numberRange(value, 0, 20000);
     case "temperatureC": return numberRange(value, -80, 65);
     case "humidityPct": return numberRange(value, 0, 100);
     case "aqi": return numberRange(value, 0, 1000);
@@ -307,6 +311,10 @@ export function buildImportBatch(pages: ImportPage[], distanceHint?: string, ref
     const fraction = Math.max(0, distance - fullCount);
     for (let i = 1; i <= fullCount; i++) {
       const split = blankSplit();
+      const durationPath = `${i}:duration`;
+      const duration = resolve(observations, durationPath, `第 ${i} 段时长`, conflicts);
+      if (duration !== undefined) split.duration = duration;
+      else if (clippedObservations.has(durationPath)) skippedClipped = true;
       for (const field of ["pace","heartRateBpm","powerW","cadenceSpm"] as const) {
         const path = `${i}:${field}`;
         const value = resolve(observations, path, `第 ${i} 段${splitLabels[field]}`, conflicts);
@@ -319,8 +327,8 @@ export function buildImportBatch(pages: ImportPage[], distanceHint?: string, ref
     const absent = splits.flatMap((split, i) => !split.pace || !split.heartRateBpm || !split.cadenceSpm ? [i+1] : []);
     if (absent.length) notes.push(`第 ${absent.join("、")} 段有配速、心率或步频待补充，请核对。`);
 
-    // The data model supports a time-only tail. Do not promote a cropped pace or
-    // another screenshot's last kilometre to a tail duration.
+    // The tail segment represents a partial (< 1 km) remainder: keep readable
+    // duration and optional pace/HR/power/cadence, but never fabricate distanceKm.
     const tailIndex = fullCount + 1;
     const tailPath = `${tailIndex}:duration`;
     const durations = observations.get(tailPath);
@@ -332,14 +340,28 @@ export function buildImportBatch(pages: ImportPage[], distanceHint?: string, ref
       if (plausible.size) {
         // A plausible candidate must not silently win over a conflicting OCR digit.
         const duration = resolve(observations, tailPath, "尾段时间", conflicts);
-        splits.push({...blankSplit(), kind:"tail", distanceKm:"", duration:duration ?? ""});
+        const tailPace = resolve(observations, `${tailIndex}:pace`, "尾段配速", conflicts);
+        const tailHr = resolve(observations, `${tailIndex}:heartRateBpm`, "尾段心率", conflicts);
+        const tailPower = resolve(observations, `${tailIndex}:powerW`, "尾段功率", conflicts);
+        const tailCadence = resolve(observations, `${tailIndex}:cadenceSpm`, "尾段步频", conflicts);
+        splits.push({
+          ...blankSplit(),
+          kind: "tail",
+          distanceKm: "",
+          duration: duration ?? "",
+          pace: tailPace ?? "",
+          heartRateBpm: tailHr ?? "",
+          powerW: tailPower ?? "",
+          cadenceSpm: tailCadence ?? ""
+        });
         tailAdded = true;
-        const tailDetails = [];
-        for (const field of ["pace", "heartRateBpm", "cadenceSpm"] as const) {
-          const found = observations.get(`${tailIndex}:${field}`);
-          if (found?.size === 1) tailDetails.push(`截图${splitLabels[field]} ${[...found.keys()][0]}`);
-        }
-        notes.push(`尾段${duration ? " " + duration : "时间待确认"}${tailDetails.length ? "（" + tailDetails.join("、") + "）" : ""}；现有记录格式仅保存尾段时间。`);
+        const tailDetails = [
+          tailPace ? `配速 ${tailPace}` : "",
+          tailHr ? `心率 ${tailHr}` : "",
+          tailPower ? `功率 ${tailPower}` : "",
+          tailCadence ? `步频 ${tailCadence}` : ""
+        ].filter(Boolean);
+        notes.push(`尾段${duration ? " " + duration : "时间待确认"}（不足 1 公里，未估算距离${tailDetails.length ? "；已保留" + tailDetails.join("、") : ""}）。`);
       } else {
         notes.push("尾段时间与总距离不符，未自动填写，请核对。");
       }

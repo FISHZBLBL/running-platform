@@ -108,6 +108,13 @@ function validateWeather(input: unknown): Weather {
   };
 }
 
+function optionalTailMetric(value: unknown, label: string, min: number, max: number): number {
+  if (value === null || value === undefined || value === "" || value === 0 || value === "0") {
+    return 0;
+  }
+  return boundedNullableNumber(value, label, min, max) ?? 0;
+}
+
 function validateSplit(input: unknown, fallbackIndex: number): RunSplit {
   const split = input as Partial<RunSplit>;
   if (split.kind === "tail") {
@@ -116,14 +123,19 @@ function validateSplit(input: unknown, fallbackIndex: number): RunSplit {
       kind: "tail",
       durationSec: finiteNumber(split.durationSec, "split.durationSec", 1),
       distanceKm: 0,
-      paceSecPerKm: 0,
-      heartRateBpm: 0,
-      powerW: 0,
-      cadenceSpm: 0
+      paceSecPerKm: optionalTailMetric(split.paceSecPerKm, "split.paceSecPerKm", 60, 3600),
+      heartRateBpm: optionalTailMetric(split.heartRateBpm, "split.heartRateBpm", 30, 250),
+      powerW: optionalTailMetric(split.powerW, "split.powerW", 0, 2000),
+      cadenceSpm: optionalTailMetric(split.cadenceSpm, "split.cadenceSpm", 30, 300)
     };
   }
+  const rawDuration = split.durationSec as unknown;
+  const durationSec = rawDuration === undefined || rawDuration === null || rawDuration === ""
+    ? undefined
+    : finiteNumber(rawDuration, "split.durationSec", 1);
   return {
     index: Math.round(finiteNumber(split.index ?? fallbackIndex, "split.index", 1)),
+    ...(durationSec !== undefined ? { durationSec } : {}),
     distanceKm: finiteNumber(split.distanceKm, "split.distanceKm", 0.01),
     paceSecPerKm: finiteNumber(split.paceSecPerKm, "split.paceSecPerKm", 1),
     heartRateBpm: finiteNumber(split.heartRateBpm, "split.heartRateBpm", 1),
@@ -143,6 +155,18 @@ export function validateRunPayload(input: unknown, existing?: RunningRecord, use
     : durationSec / distanceKm;
   const effortScoreValue = boundedNullableNumber(provided("effortScore") ? payload.effortScore : existing?.effortScore, "effortScore", 1, 10);
   const effortSourceValue = optionalString(provided("effortSource") ? payload.effortSource : existing?.effortSource, "effortSource");
+  const activeCaloriesKcal = boundedNullableNumber(
+    provided("activeCaloriesKcal") ? payload.activeCaloriesKcal : existing?.activeCaloriesKcal,
+    "activeCaloriesKcal",
+    0,
+    20000
+  );
+  const totalCaloriesKcal = boundedNullableNumber(
+    provided("totalCaloriesKcal") ? payload.totalCaloriesKcal : existing?.totalCaloriesKcal,
+    "totalCaloriesKcal",
+    0,
+    20000
+  );
   if (effortSourceValue && effortSourceValue !== "apple-watch" && effortSourceValue !== "manual") {
     throw new ValidationError("effortSource is not supported.");
   }
@@ -178,6 +202,8 @@ export function validateRunPayload(input: unknown, existing?: RunningRecord, use
     avgHeartRateBpm: finiteNumber(payload.avgHeartRateBpm, "avgHeartRateBpm", 1),
     effortScore: effortScoreValue === null ? null : Math.round(effortScoreValue),
     effortSource: effortScoreValue === null ? null : ((effortSourceValue as RunningRecord["effortSource"]) ?? "apple-watch"),
+    ...(provided("activeCaloriesKcal") || existing?.activeCaloriesKcal !== undefined ? { activeCaloriesKcal } : {}),
+    ...(provided("totalCaloriesKcal") || existing?.totalCaloriesKcal !== undefined ? { totalCaloriesKcal } : {}),
     performanceType: (performanceTypeValue as RunningRecord["performanceType"]) ?? null,
     ...(rawRunLocation !== undefined ? { runLocation: rawRunLocation } : {}),
     elevationGainM: nullableNumber(provided("elevationGainM") ? payload.elevationGainM : existing?.elevationGainM, "elevationGainM", 0),
