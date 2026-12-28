@@ -493,61 +493,60 @@ async function createOverviewMetricCanvases(file: File, text: string): Promise<H
   if (!needsPower && !needsCadence && !needsHeartRate && !needsPace && !needsCalories) return [];
   if (!/体能训练时间|训练时间|动态[干千]卡|总[干千]卡/.test(text)) return [];
 
-  const bitmap = await createImageBitmap(file);
-  const source = document.createElement("canvas");
-  source.width = bitmap.width;
-  source.height = bitmap.height;
-  const sourceContext = source.getContext("2d", { willReadFrequently: true });
-  if (!sourceContext) {
-    bitmap.close();
-    return [];
-  }
-  sourceContext.drawImage(bitmap, 0, 0);
-  const { data } = sourceContext.getImageData(0, 0, source.width, source.height);
-  const activeRows: number[] = [];
-  for (let y = Math.floor(source.height * 0.3); y < source.height * 0.8; y += 1) {
-    let coloredPixels = 0;
-    for (let x = Math.floor(source.width * 0.05); x < source.width * 0.95; x += 1) {
-      const offset = (y * source.width + x) * 4;
-      const [r, g, b] = [data[offset], data[offset + 1], data[offset + 2]];
-      const powerColor = needsPower && g > 130 && r > 55 && g > r * 1.15 && g > b * 1.5;
-      const cadenceColor = (needsCadence || needsPace) && g > 110 && b > 90 && r < 120 && g > r * 1.4 && b > r * 1.4;
-      const heartRateColor = needsHeartRate && r > 150 && g > 35 && g < 125 && b < 100;
-      const calorieColor = needsCalories && r > 170 && g < 95 && b > 40 && r > g * 2;
-      if (powerColor || cadenceColor || heartRateColor || calorieColor) coloredPixels += 1;
+  const decoded = await decodeImageForOcr(file);
+  try {
+    const source = document.createElement("canvas");
+    source.width = decoded.width;
+    source.height = decoded.height;
+    const sourceContext = source.getContext("2d", { willReadFrequently: true });
+    if (!sourceContext) return [];
+    sourceContext.drawImage(decoded.source, 0, 0);
+    const { data } = sourceContext.getImageData(0, 0, source.width, source.height);
+    const activeRows: number[] = [];
+    for (let y = Math.floor(source.height * 0.3); y < source.height * 0.8; y += 1) {
+      let coloredPixels = 0;
+      for (let x = Math.floor(source.width * 0.05); x < source.width * 0.95; x += 1) {
+        const offset = (y * source.width + x) * 4;
+        const [r, g, b] = [data[offset], data[offset + 1], data[offset + 2]];
+        const powerColor = needsPower && g > 130 && r > 55 && g > r * 1.15 && g > b * 1.5;
+        const cadenceColor = (needsCadence || needsPace) && g > 110 && b > 90 && r < 120 && g > r * 1.4 && b > r * 1.4;
+        const heartRateColor = needsHeartRate && r > 150 && g > 35 && g < 125 && b < 100;
+        const calorieColor = needsCalories && r > 170 && g < 95 && b > 40 && r > g * 2;
+        if (powerColor || cadenceColor || heartRateColor || calorieColor) coloredPixels += 1;
+      }
+      if (coloredPixels > source.width * 0.01) activeRows.push(y);
     }
-    if (coloredPixels > source.width * 0.01) activeRows.push(y);
-  }
 
-  const bands: Array<{ top: number; bottom: number }> = [];
-  for (const y of activeRows) {
-    const previous = bands.at(-1);
-    if (previous && y - previous.bottom < source.height * 0.005) previous.bottom = y;
-    else bands.push({ top: y, bottom: y });
-  }
-  const canvases = bands.filter(({ top, bottom }) => bottom - top >= source.height * 0.008).map(({ top, bottom }) => {
-    const glyphHeight = bottom - top + 1;
-    const cropTop = Math.max(0, Math.round(top - glyphHeight * 1.2));
-    const cropHeight = Math.min(source.height - cropTop, Math.round(glyphHeight * 2.5));
-    const cropLeft = Math.floor(source.width * 0.04);
-    const cropWidth = Math.floor(source.width * 0.92);
-    const canvas = document.createElement("canvas");
-    canvas.width = cropWidth * 2;
-    canvas.height = cropHeight * 2;
-    const context = canvas.getContext("2d", { willReadFrequently: true })!;
-    context.imageSmoothingEnabled = false;
-    context.drawImage(bitmap, cropLeft, cropTop, cropWidth, cropHeight, 0, 0, canvas.width, canvas.height);
-    const image = context.getImageData(0, 0, canvas.width, canvas.height);
-    for (let offset = 0; offset < image.data.length; offset += 4) {
-      const value = Math.max(image.data[offset], image.data[offset + 1], image.data[offset + 2]) >= 120 ? 0 : 255;
-      image.data[offset] = image.data[offset + 1] = image.data[offset + 2] = value;
-      image.data[offset + 3] = 255;
+    const bands: Array<{ top: number; bottom: number }> = [];
+    for (const y of activeRows) {
+      const previous = bands.at(-1);
+      if (previous && y - previous.bottom < source.height * 0.005) previous.bottom = y;
+      else bands.push({ top: y, bottom: y });
     }
-    context.putImageData(image, 0, 0);
-    return canvas;
-  });
-  bitmap.close();
-  return canvases;
+    return bands.filter(({ top, bottom }) => bottom - top >= source.height * 0.008).map(({ top, bottom }) => {
+      const glyphHeight = bottom - top + 1;
+      const cropTop = Math.max(0, Math.round(top - glyphHeight * 1.2));
+      const cropHeight = Math.min(source.height - cropTop, Math.round(glyphHeight * 2.5));
+      const cropLeft = Math.floor(source.width * 0.04);
+      const cropWidth = Math.floor(source.width * 0.92);
+      const canvas = document.createElement("canvas");
+      canvas.width = cropWidth * 2;
+      canvas.height = cropHeight * 2;
+      const context = canvas.getContext("2d", { willReadFrequently: true })!;
+      context.imageSmoothingEnabled = false;
+      context.drawImage(decoded.source, cropLeft, cropTop, cropWidth, cropHeight, 0, 0, canvas.width, canvas.height);
+      const image = context.getImageData(0, 0, canvas.width, canvas.height);
+      for (let offset = 0; offset < image.data.length; offset += 4) {
+        const value = Math.max(image.data[offset], image.data[offset + 1], image.data[offset + 2]) >= 120 ? 0 : 255;
+        image.data[offset] = image.data[offset + 1] = image.data[offset + 2] = value;
+        image.data[offset + 3] = 255;
+      }
+      context.putImageData(image, 0, 0);
+      return canvas;
+    });
+  } finally {
+    decoded.close();
+  }
 }
 
 type ScreenshotPage = {
@@ -624,6 +623,8 @@ async function readWorkoutImages(files: File[], report: (status: string) => void
               const recovered=buildOverviewMetricSupplement(page.text,await read(canvas));
               if (recovered) supplements.push(recovered);
             }
+          } catch { /* Keep the readable full page if metric row crops fail. */ }
+          try {
             if (stillCurrent() && extractRunLocationEvidence(page.text).length === 0) {
               const headerText = await read(await createOverviewHeaderCanvas(file));
               const headerLocations = extractRunLocationEvidence(headerText);
@@ -631,11 +632,13 @@ async function readWorkoutImages(files: File[], report: (status: string) => void
                 supplements.push(headerLocations[0] === "indoor" ? "室内跑步" : "户外跑步");
               }
             }
+          } catch { /* Keep other supplements if header crop fails. */ }
+          try {
             if (stillCurrent() && /耗\s*能|努力程度/.test(page.text) && !extractRunDraftFromOcrText(page.text).effortScore) {
               const score = (await read(await createEffortScoreCanvas(file), true)).trim();
               if (/^(?:10|[1-9])$/.test(score)) supplements.push(`耗能评分 ${score}`);
             }
-          } catch { /* Keep the readable full page if an optional crop fails. */ }
+          } catch { /* Keep other supplements if effort badge crop fails. */ }
           page.overviewText=supplements.join("\n");
         }
         if ((kind.splits || (!kind.overview && !kind.weather)) && stillCurrent()) {
@@ -3483,26 +3486,6 @@ function RunForm({
               />
             </label>
             <label>
-              动态千卡 kcal（可选）
-              <input
-                type="text"
-                value={draft.activeCaloriesKcal}
-                onChange={(event) => setField("activeCaloriesKcal", event.target.value)}
-                inputMode="numeric"
-                placeholder="例如 513"
-              />
-            </label>
-            <label>
-              总千卡 kcal（可选）
-              <input
-                type="text"
-                value={draft.totalCaloriesKcal}
-                onChange={(event) => setField("totalCaloriesKcal", event.target.value)}
-                inputMode="numeric"
-                placeholder="例如 575"
-              />
-            </label>
-            <label>
               成绩性质
               <select value={draft.performanceType} onChange={(event) => setField("performanceType", event.target.value as RunDraft["performanceType"])}>
                 <option value="">普通跑步</option>
@@ -3624,14 +3607,6 @@ function RunForm({
               <div className="split-row" key={index}>
                 <strong>{index + 1}</strong>
                 <input value={split.distanceKm} onChange={(event) => setSplit(index, "distanceKm", event.target.value)} inputMode="decimal" placeholder="km" />
-                <input
-                  aria-label={`第 ${index + 1} 段时长`}
-                  value={split.duration ?? ""}
-                  onChange={(event) => setSplit(index, "duration", event.target.value)}
-                  onBlur={(event) => setSplit(index, "duration", normalizeClockInput(event.target.value))}
-                  inputMode="numeric"
-                  placeholder="时长（可选）"
-                />
                 <input
                   className={splitNeedsReview(index, "pace") ? "ocr-review-field" : undefined}
                   value={split.pace}
@@ -4041,7 +4016,7 @@ function WeeklyHistory({selectedRun,onSelectRun,runs,weights,onRun,onWeight,onDe
  <nav className="c1-segments" aria-label="记录类型">{([["all","全部"],["run","跑步"],["weight","体重"]] as const).map(([k,label])=><button type="button" key={k} aria-pressed={filter===k} onClick={()=>setFilter(k)}>{label}</button>)}</nav>
  <div className="c1-period c1-record-period"><button type="button" aria-label="上一周" onClick={()=>move(-1)}><ChevronLeft/></button><button type="button" className="c1-date" onClick={()=>setDay(null)} aria-label="查看整周">{short(start)} – {short(end)}</button><button type="button" aria-label="下一周" onClick={()=>move(1)} disabled={!offset}><ChevronRight/></button></div>
  <div className="c1-weekstrip" aria-label="筛选日期">{week.days.map((d,i)=><button type="button" key={d.date} className={d.date===today?"today":""} aria-pressed={d.date===day} onClick={()=>setDay(prev=>prev===d.date?null:d.date)}><span>周{"一二三四五六日"[i]}</span><b>{Number(d.date.slice(-2))}</b><span className="c1-day-dots" aria-hidden="true">{filter!=="weight"&&runDateSet.has(d.date)&&<i className="run-dot"/>}{filter!=="run"&&weightDateSet.has(d.date)&&<i className="weight-dot"/>}</span></button>)}</div>
- <div className="c1-week-records">{dates.map(d=>{const rr=filter==="weight"?[]:runs.filter(r=>runLocalDate(r)===d);const ww=filter==="run"?[]:weights.filter(w=>w.date===d);return rr.length+ww.length===0?null:<section key={d}><h3>{short(d)} <small>周{"一二三四五六日"[week.days.findIndex(x=>x.date===d)]}</small></h3>{rr.map(r=><Fragment key={r.id}><button type="button" className="c1-record-row run" id={"record-row-"+r.id} key={r.id} onClick={()=>onSelectRun(selectedRun===r.id?null:r.id)} aria-expanded={selectedRun===r.id}><Activity size={29}/><span><b>{r.runLocation ? runLocationLabel(r.runLocation) : "跑步"}</b><small>{r.distanceKm.toFixed(1)} km · {formatDuration(r.durationSec)} · {formatPace(r.avgPaceSecPerKm)}/km</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedRun===r.id && <div className="fitness-record-detail"><span>平均心率 <b>{r.avgHeartRateBpm} bpm</b></span><span>平均步频 <b>{r.avgCadenceSpm} spm</b></span><span>平均功率 <b>{r.avgPowerW} W</b></span><span>气温 <b>{r.weather?.temperatureC??"—"} °C</b></span>{(r.activeCaloriesKcal != null || r.totalCaloriesKcal != null) && <span>动态/总千卡 <b>{r.activeCaloriesKcal ?? "—"} / {r.totalCaloriesKcal ?? "—"} kcal</b></span>}<div className="fitness-record-detail-actions"><button className="ghost-button" type="button" onClick={()=>onRun(r)}>编辑记录</button><button className="ghost-button danger-button" type="button" disabled={deleting} onClick={()=>onDeleteRun(r)}>删除记录</button></div></div>}</Fragment>)}{ww.map(w=><Fragment key={w.date}><button type="button" className="c1-record-row weight" key={w.date} onClick={()=>setSelectedWeight(selectedWeight===w.date?null:w.date)} aria-expanded={selectedWeight===w.date}><Scale size={28}/><span><b>体重</b><small>{w.weightKg.toFixed(1)} kg</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedWeight===w.date&&<div className="fitness-record-detail"><div className="fitness-record-detail-actions"><button type="button" className="ghost-button" onClick={()=>onWeight(w)}>编辑体重</button><button type="button" className="ghost-button danger-button" disabled={deleting} onClick={()=>onDeleteWeight(w)}>删除体重</button></div></div>}</Fragment>)}</section>})}{!count&&<p className="c1-empty">所选日期没有记录</p>}</div>
+ <div className="c1-week-records">{dates.map(d=>{const rr=filter==="weight"?[]:runs.filter(r=>runLocalDate(r)===d);const ww=filter==="run"?[]:weights.filter(w=>w.date===d);return rr.length+ww.length===0?null:<section key={d}><h3>{short(d)} <small>周{"一二三四五六日"[week.days.findIndex(x=>x.date===d)]}</small></h3>{rr.map(r=><Fragment key={r.id}><button type="button" className="c1-record-row run" id={"record-row-"+r.id} key={r.id} onClick={()=>onSelectRun(selectedRun===r.id?null:r.id)} aria-expanded={selectedRun===r.id}><Activity size={29}/><span><b>{r.runLocation ? runLocationLabel(r.runLocation) : "跑步"}</b><small>{r.distanceKm.toFixed(1)} km · {formatDuration(r.durationSec)} · {formatPace(r.avgPaceSecPerKm)}/km</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedRun===r.id && <div className="fitness-record-detail"><span>平均心率 <b>{r.avgHeartRateBpm} bpm</b></span><span>平均步频 <b>{r.avgCadenceSpm} spm</b></span><span>平均功率 <b>{r.avgPowerW} W</b></span><span>气温 <b>{r.weather?.temperatureC??"—"} °C</b></span><div className="fitness-record-detail-actions"><button className="ghost-button" type="button" onClick={()=>onRun(r)}>编辑记录</button><button className="ghost-button danger-button" type="button" disabled={deleting} onClick={()=>onDeleteRun(r)}>删除记录</button></div></div>}</Fragment>)}{ww.map(w=><Fragment key={w.date}><button type="button" className="c1-record-row weight" key={w.date} onClick={()=>setSelectedWeight(selectedWeight===w.date?null:w.date)} aria-expanded={selectedWeight===w.date}><Scale size={28}/><span><b>体重</b><small>{w.weightKg.toFixed(1)} kg</small></span><span className="fitness-chevron"><ChevronRight size={15}/></span></button>{selectedWeight===w.date&&<div className="fitness-record-detail"><div className="fitness-record-detail-actions"><button type="button" className="ghost-button" onClick={()=>onWeight(w)}>编辑体重</button><button type="button" className="ghost-button danger-button" disabled={deleting} onClick={()=>onDeleteWeight(w)}>删除体重</button></div></div>}</Fragment>)}</section>})}{!count&&<p className="c1-empty">所选日期没有记录</p>}</div>
  </section>
 }
 

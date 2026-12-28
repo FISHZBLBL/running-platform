@@ -440,6 +440,71 @@ describe("complementary multi-screenshot split merging and clipping guards", () 
     });
   });
 
+  it("preserves hidden calories and standard split durations when editing only visible fields", async () => {
+    const stored: RunningRecord = {
+      ...syntheticRun("hidden-data-run"),
+      activeCaloriesKcal: 513,
+      totalCaloriesKcal: 575,
+      splits: [
+        { index: 1, durationSec: 416, distanceKm: 1, paceSecPerKm: 416, heartRateBpm: 153, powerW: 0, cadenceSpm: 166 },
+        { index: 2, durationSec: 400, distanceKm: 1, paceSecPerKm: 400, heartRateBpm: 175, powerW: 0, cadenceSpm: 169 },
+        { index: 3, kind: "tail", durationSec: 14, distanceKm: 0, paceSecPerKm: 511, heartRateBpm: 198, powerW: 0, cadenceSpm: 129 }
+      ]
+    };
+    await saveRun("runner", stored);
+
+    const draft = draftFromRun(stored);
+    // Simulate user changing ONLY a visible field (notes) without touching hidden kcal / split duration inputs.
+    draft.notes = "仅修改备注";
+    const editedPayload = buildRunPayloadFromDraft(draft, { editingRun: stored, locationLocked: true });
+    const putRes = await runById(new Request("https://audit.invalid/api/runs/hidden-data-run", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Origin: "https://audit.invalid" },
+      body: JSON.stringify(editedPayload)
+    }), { params: { id: "hidden-data-run" } });
+    expect(putRes.status).toBe(200);
+    const saved = (await putRes.json()).run as RunningRecord;
+    expect(saved.notes).toBe("仅修改备注");
+    expect(saved.activeCaloriesKcal).toBe(513);
+    expect(saved.totalCaloriesKcal).toBe(575);
+    expect(saved.splits[0].durationSec).toBe(416);
+    expect(saved.splits[1].durationSec).toBe(400);
+    expect(saved.splits[2]).toEqual({
+      index: 3,
+      kind: "tail",
+      durationSec: 14,
+      distanceKm: 0,
+      paceSecPerKm: 511,
+      heartRateBpm: 198,
+      powerW: 0,
+      cadenceSpm: 129
+    });
+  });
+
+  it("keeps indoor classification when split pages lack a title and respects manual overrides", () => {
+    const splitsFirst = applyImportToDraft(newRunDraft(), [leftSplit, rightSplit, overview], {
+      editingRun: null, editedDate: false, locationLocked: false, manualFields: new Set(), referenceDate: ref
+    });
+    expect(splitsFirst.draft.runLocation).toBe("indoor");
+
+    const recheckSplitsOnly = applyImportToDraft(splitsFirst.draft, [leftSplit, rightSplit], {
+      editingRun: null, editedDate: true, locationLocked: false, manualFields: new Set(), referenceDate: ref
+    });
+    expect(recheckSplitsOnly.draft.runLocation).toBe("indoor");
+
+    const manualOutdoor = { ...newRunDraft(), runLocation: "outdoor" };
+    const keepOutdoor = applyImportToDraft(manualOutdoor, [overview, leftSplit, rightSplit], {
+      editingRun: null, editedDate: false, locationLocked: true, manualFields: new Set(["runLocation"]), referenceDate: ref
+    });
+    expect(keepOutdoor.draft.runLocation).toBe("outdoor");
+
+    const manualEmpty = { ...newRunDraft(), runLocation: "" };
+    const keepEmpty = applyImportToDraft(manualEmpty, [overview, leftSplit, rightSplit], {
+      editingRun: null, editedDate: false, locationLocked: true, manualFields: new Set(["runLocation"]), referenceDate: ref
+    });
+    expect(keepEmpty.draft.runLocation).toBe("");
+  });
+
   it("flags real conflicts between intact unclipped screens instead of silently picking one", () => {
     const altLeft = {
       name: "alt.png",
