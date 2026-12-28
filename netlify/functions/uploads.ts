@@ -49,14 +49,25 @@ export default async function uploads(req: Request): Promise<Response> {
       return json({ error: "仅支持 JPG、PNG、WebP、HEIC 或 HEIF 图片。" }, { status: 400 });
     }
     const validItems = items as Array<{ file: File; key: string; contentType: string }>;
-    await Promise.all(
+    const results = await Promise.allSettled(
       validItems.map(async (item) => {
         await storage().putFile(item.key, {
           body: Buffer.from(await item.file.arrayBuffer()),
           contentType: item.contentType
         });
+        return item.key;
       })
     );
+    const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+    if (failed) {
+      const succeededKeys = results
+        .filter((result): result is PromiseFulfilledResult<string> => result.status === "fulfilled")
+        .map((result) => result.value);
+      if (succeededKeys.length > 0) {
+        await Promise.allSettled(succeededKeys.map((key) => storage().delete(key)));
+      }
+      throw failed.reason;
+    }
     const keys = validItems.map((item) => item.key);
     return json({ keys }, { status: 201 });
   } catch (error) {

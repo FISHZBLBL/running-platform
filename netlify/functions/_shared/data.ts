@@ -74,13 +74,9 @@ async function applyRecordMutation<T>(
       ...pending.deletes.map((key) => storage().delete(key))
     ]);
   }
-  if (alreadyConsistent) {
-    await writeJson(indexKey, pending.records);
-  } else {
-    await Promise.all([
-      writeJson(indexKey, pending.records),
-      storage().putText(consistentIndexKey(indexKey), "2")
-    ]);
+  await writeJson(indexKey, pending.records);
+  if (!alreadyConsistent) {
+    await storage().putText(consistentIndexKey(indexKey), "2");
   }
   await storage().delete(pendingMutationKey(indexKey));
 }
@@ -97,11 +93,11 @@ async function currentRecords<T>(indexKey: string, readObjects: () => Promise<T[
   }
   if (indexed && consistent) return { records: indexed, consistent: true };
   // One-time reconciliation also repairs indexes left inconsistent by older builds.
+  // Always persist the index before writing the consistency marker so a failed
+  // index write can never cause a stale index to be trusted on subsequent reads.
   const records = await readObjects();
-  await Promise.all([
-    writeJson(indexKey, records),
-    storage().putText(consistentIndexKey(indexKey), "2")
-  ]);
+  await writeJson(indexKey, records);
+  await storage().putText(consistentIndexKey(indexKey), "2");
   return { records, consistent: true };
 }
 
@@ -186,8 +182,7 @@ async function withIndexLock<T>(indexKey: string, task: () => Promise<T>, option
   const heartbeatMs = options.heartbeatMs;
 
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const acquiredAt = Date.now();
-    const lock: LockRecord = { owner, acquiredAt };
+    const lock: LockRecord = { owner, acquiredAt: Date.now() };
     if (await storage().putTextIfAbsent(lockKey, JSON.stringify(lock))) {
       const heartbeatKey = `${lockKey}.heartbeat.${owner}`;
       let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -205,10 +200,7 @@ async function withIndexLock<T>(indexKey: string, task: () => Promise<T>, option
       } finally {
         if (heartbeatTimer) clearInterval(heartbeatTimer);
         const cleanup: Promise<void>[] = [
-          (Date.now() - acquiredAt < staleMs / 2
-            ? storage().delete(lockKey)
-            : releaseLock(lockKey, owner)
-          ).catch((error) => {
+          releaseLock(lockKey, owner).catch((error) => {
             console.error("[index-lock-release-error]", { lockKey, owner, error });
           })
         ];

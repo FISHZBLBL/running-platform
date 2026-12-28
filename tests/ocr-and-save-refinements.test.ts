@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { extractIndexedSplitEvidence, extractRunDraftFromText } from "../src/ocr";
 import { buildImportBatch } from "../src/ocrBatch";
 import { applyImportToDraft, buildRunPayloadFromDraft, draftFromRun, newRunDraft } from "../src/runDraft";
+import { runKey, runsIndexKey } from "../shared/cosKeys";
 import type { RunningRecord } from "../shared/types";
 
 const perf = vi.hoisted(() => ({
@@ -11,7 +12,12 @@ const perf = vi.hoisted(() => ({
   inFlight: 0,
   waves: 0,
   maxFileConcurrency: 0,
-  fileInFlight: 0
+  fileInFlight: 0,
+  failPutKey: "",
+  failPutFileAt: 0,
+  putFileCount: 0,
+  onPutKey: undefined as undefined | ((key: string) => void),
+  onDeleteKey: undefined as undefined | ((key: string) => void)
 }));
 
 function track<T>(op: keyof typeof perf.ops, fn: () => Promise<T>): Promise<T> {
@@ -33,7 +39,14 @@ vi.mock("../netlify/functions/_shared/auth", () => ({
 vi.mock("../netlify/functions/_shared/storage", () => ({
   storage: () => ({
     getText: (key: string) => track("getText", async () => perf.memory.get(key) ?? null),
-    putText: (key: string, value: string) => track("putText", async () => { perf.memory.set(key, value); }),
+    putText: (key: string, value: string) => track("putText", async () => {
+      if (perf.failPutKey === key) {
+        perf.failPutKey = "";
+        throw new Error(`injected putText failure: ${key}`);
+      }
+      perf.memory.set(key, value);
+      perf.onPutKey?.(key);
+    }),
     putTextIfAbsent: (key: string, value: string) => track("putTextIfAbsent", async () => {
       if (perf.memory.has(key)) return false;
       perf.memory.set(key, value);
@@ -43,13 +56,23 @@ vi.mock("../netlify/functions/_shared/storage", () => ({
     putFile: (key: string, file: { body: Buffer; contentType: string }) => {
       perf.fileInFlight += 1;
       perf.maxFileConcurrency = Math.max(perf.maxFileConcurrency, perf.fileInFlight);
+      perf.putFileCount += 1;
+      const attempt = perf.putFileCount;
       return track("putFile", async () => {
+        if (perf.failPutFileAt === attempt) {
+          perf.failPutFileAt = 0;
+          throw new Error(`injected putFile failure at #${attempt}`);
+        }
         perf.files.set(key, file);
       }).finally(() => {
         perf.fileInFlight -= 1;
       });
     },
-    delete: (key: string) => track("delete", async () => { perf.memory.delete(key); }),
+    delete: (key: string) => track("delete", async () => {
+      perf.memory.delete(key);
+      perf.files.delete(key);
+      perf.onDeleteKey?.(key);
+    }),
     list: (prefix: string) => track("list", async () => [...perf.memory.keys()].filter((k) => k.startsWith(prefix)))
   })
 }));
@@ -65,6 +88,11 @@ function resetPerf() {
   perf.waves = 0;
   perf.maxFileConcurrency = 0;
   perf.fileInFlight = 0;
+  perf.failPutKey = "";
+  perf.failPutFileAt = 0;
+  perf.putFileCount = 0;
+  perf.onPutKey = undefined;
+  perf.onDeleteKey = undefined;
 }
 
 function totalOps() {
@@ -471,8 +499,8 @@ describe("save path efficiency and integrity", () => {
         saveOpsSample = { ...perf.ops };
         saveWavesSample = perf.waves;
       }
-      expect(totalOps()).toBeLessThanOrEqual(9);
-      expect(perf.waves).toBeLessThanOrEqual(7);
+      expect(totalOps()).toBeLessThanOrEqual(10);
+      expect(perf.waves).toBeLessThanOrEqual(8);
     }
 
     const editTimes: number[] = [];
@@ -496,8 +524,8 @@ describe("save path efficiency and integrity", () => {
         editOpsSample = { ...perf.ops };
         editWavesSample = perf.waves;
       }
-      expect(totalOps()).toBeLessThanOrEqual(9);
-      expect(perf.waves).toBeLessThanOrEqual(7);
+      expect(totalOps()).toBeLessThanOrEqual(10);
+      expect(perf.waves).toBeLessThanOrEqual(8);
     }
 
     const fullTimes: number[] = [];
@@ -566,5 +594,117 @@ describe("save path efficiency and integrity", () => {
     }));
     expect(bad.status).toBe(400);
     expect(perf.ops.putFile).toBe(0);
+  });
+
+  it("writes the reconciled index before marking consistent-v2 on first repair", async () => {
+    const idxKey = runsIndexKey("runner");
+    const markerKey = `${idxKey}.consistent-v2`;
+    perf.memory.set(idxKey, "[]");
+    perf.memory.set(runKey("runner", "stale-real-run"), JSON.stringify(syntheticRun("stale-real-run")));
+    perf.failPutKey = idxKey;
+
+    await expect(listRuns("runner")).rejects.toThrow("injected putText failure");
+    expect(perf.memory.has(markerKey)).toBe(false);
+
+    const recovered = await listRuns("runner");
+    expect(recovered.map((r) => r.id)).toEqual(["stale-real-run"]);
+    expect(perf.memory.get(markerKey)).toBe("2");
+  });
+
+  it("writes the updated index before marking consistent-v2 during applyRecordMutation", async () => {
+    const idxKey = runsIndexKey("runner");
+    const markerKey = `${idxKey}.consistent-v2`;
+    const run = syntheticRun("ordered-run");
+    // Seed a durable pending intent with no consistency marker so currentRecords
+    // invokes applyRecordMutation(..., alreadyConsistent = false) directly.
+    perf.memory.set(idxKey, "[]");
+    perf.memory.set(`${idxKey}.pending`, JSON.stringify({
+      records: [run],
+      puts: [{ key: runKey("runner", run.id), value: run }],
+      deletes: []
+    }));
+    perf.failPutKey = idxKey;
+
+    await expect(listRuns("runner")).rejects.toThrow("injected putText failure");
+    expect(perf.memory.has(markerKey)).toBe(false);
+
+    const recovered = await listRuns("runner");
+    expect(recovered.map((r) => r.id)).toEqual(["ordered-run"]);
+    expect(perf.memory.get(markerKey)).toBe("2");
+  });
+
+  it("always checks lock ownership before deleting the lock even for short tasks", async () => {
+    const idxKey = runsIndexKey("runner");
+    const lockKey = `${idxKey}.lock`;
+    const otherOwnerLock = JSON.stringify({ owner: "other-instance", acquiredAt: Date.now() });
+    perf.onDeleteKey = (key) => {
+      if (key === `${idxKey}.pending`) {
+        // Simulate a concurrent instance having taken over the lock before finally runs.
+        perf.memory.set(lockKey, otherOwnerLock);
+        perf.onDeleteKey = undefined;
+      }
+    };
+
+    await saveRun("runner", syntheticRun("short-lock-run"));
+    expect(perf.memory.get(lockKey)).toBe(otherOwnerLock);
+  });
+
+  it("rolls back partial multi-file uploads and avoids duplicate visible records on retry", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const makeForm = (runId: string) => {
+        const form = new FormData();
+        form.set("runId", runId);
+        form.append("screenshots", new File([new Uint8Array([1, 2, 3])], "a.png", { type: "image/png" }));
+        form.append("screenshots", new File([new Uint8Array([4, 5, 6])], "b.png", { type: "image/png" }));
+        form.append("screenshots", new File([new Uint8Array([7, 8, 9])], "c.jpg", { type: "image/jpeg" }));
+        return form;
+      };
+
+      // Case A: file #2 fails during upload -> roll back succeeded files, save nothing, retry succeeds cleanly.
+      perf.failPutFileAt = 2;
+      const failedUpload = await uploads(new Request("https://audit.invalid/api/uploads", {
+        method: "POST",
+        headers: { Origin: "https://audit.invalid" },
+        body: makeForm("retry-run-1")
+      }));
+      expect(failedUpload.status).toBe(500);
+      expect(perf.files.size).toBe(0);
+      expect(await listRuns("runner")).toEqual([]);
+
+      resetPerf();
+      const okUpload = await uploads(new Request("https://audit.invalid/api/uploads", {
+        method: "POST",
+        headers: { Origin: "https://audit.invalid" },
+        body: makeForm("retry-run-1")
+      }));
+      expect(okUpload.status).toBe(201);
+      const { keys } = await okUpload.json() as { keys: string[] };
+      expect(keys).toHaveLength(3);
+      expect(perf.files.size).toBe(3);
+
+      // Case B: POST /api/runs fails mid-write, then retries with the SAME runId and keys -> exactly 1 visible run.
+      perf.failPutKey = runsIndexKey("runner");
+      const firstPost = await runsEndpoint(new Request("https://audit.invalid/api/runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://audit.invalid" },
+        body: JSON.stringify({ ...syntheticRun("retry-run-1"), screenshotKeys: keys })
+      }));
+      expect(firstPost.status).toBe(500);
+
+      const retryPost = await runsEndpoint(new Request("https://audit.invalid/api/runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://audit.invalid" },
+        body: JSON.stringify({ ...syntheticRun("retry-run-1"), screenshotKeys: keys })
+      }));
+      expect(retryPost.status).toBe(201);
+      const visible = await listRuns("runner");
+      expect(visible).toHaveLength(1);
+      expect(visible[0].id).toBe("retry-run-1");
+      expect(visible[0].screenshotKeys).toEqual(keys);
+      expect(perf.files.size).toBe(3);
+    } finally {
+      errorLog.mockRestore();
+    }
   });
 });
